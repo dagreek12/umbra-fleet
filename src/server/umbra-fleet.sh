@@ -519,8 +519,9 @@ case "$cmd" in
     if [ -e "$DATA/founder.keystore.json" ]; then
       old=$(address); [ "$old" != "$new" ] || die "this server already has that wallet"
       [ "${1:-}" = --replace ] || die "this server already has a wallet"
-      agent unstaked || exit 1
-      if systemctl is-active -q "$UNIT"; then live=yes; halt_ok; systemctl stop "$UNIT"; fi
+      # A server whose deploy never finished has never run a node with that wallet.
+      if [ -f "$CONF" ] || systemctl is-active -q "$UNIT" 2>/dev/null; then agent unstaked || exit 1; else note "The wallet left here by an earlier deploy that didn't finish is set aside"; fi
+      if systemctl is-active -q "$UNIT" 2>/dev/null; then live=yes; halt_ok; systemctl stop "$UNIT"; fi
       keep=$DATA/wallets/$old; [ ! -e "$keep" ] || mv "$keep" "$keep-$(date +%s)"; mkdir -p "$keep"; chmod 700 "$DATA/wallets" "$keep"
       [ ! -f "$ETC/passphrase" ] || install -m 600 "$ETC/passphrase" "$keep/passphrase"
       for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json; do [ ! -e "$DATA/$f" ] || mv "$DATA/$f" "$keep/$f"; done
