@@ -229,15 +229,41 @@ make_wallet() {
   (cd "$CUR" && env HOME="$DATA" ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/keygen.js --out "$DATA" --passphrase-file "$ETC/passphrase" >/dev/null)
   note "Back it up from Umbra Fleet before you send coins to it"
 }
-website() { # Umbra's own Apache2 script, unchanged
+# The Apache file that serves $DOMAIN over HTTPS, whatever it is called.
+ssl_conf() { apache2ctl -S 2>/dev/null | grep -E "(:443 +|port 443 namevhost )${DOMAIN//./\\.} " | head -1 | sed -nE 's/.*\(([^:()]+):[0-9]+\).*/\1/p'; }
+# certbot puts the certificate into an HTTPS site that already exists for the domain, and that
+# site lacks Umbra's hidden entrance: add it there, keeping a copy, and undo if Apache objects.
+entrance() {
+  local f=$1 s; s=$(cat "$ETC/apache-$DOMAIN.secret"); cp -p "$f" "$f.before-umbra-fleet"
+  awk -v d="$DOMAIN" -v s="$s" -v p="$WSPORT" '
+    /^[[:space:]]*<VirtualHost/ { inv = 0 }
+    tolower($1) ~ /^server(name|alias)$/ { for (i = 2; i <= NF; i++) if (tolower($i) == d) inv = 1 }
+    /^[[:space:]]*<\/VirtualHost>/ && inv && !done {
+      print "    # Umbra Fleet: the hidden entrance for Umbra wallets. Only WebSocket upgrades on this path reach the node."
+      print "    RewriteEngine On"; print "    RewriteCond %{HTTP:Upgrade} =websocket [NC]"
+      print "    RewriteRule ^/" s "(/.*)?$ ws://127.0.0.1:" p "/" s "$1 [P,L]"; print "    ProxyPreserveHost On"; print "    ProxyTimeout 3600"
+      done = 1 }
+    { print }' "$f.before-umbra-fleet" > "$f"
+  a2enmod -q rewrite proxy proxy_http proxy_wstunnel headers >/dev/null 2>&1 || true
+  if grep -qF "$s" "$f" && apache2ctl configtest >/dev/null 2>&1; then systemctl reload apache2; note "Added Umbra's hidden entrance to $f, the HTTPS site that already served $DOMAIN. The old file is kept as $f.before-umbra-fleet"; return 0; fi
+  cp -p "$f.before-umbra-fleet" "$f"; return 1
+}
+website() { # Umbra's own Apache2 script, then a check that the domain really leads to the node
   WSFLAGS=''
   [ "$WEBHOST" = yes ] && [ -n "$DOMAIN" ] || return 0
-  local secret=$ETC/apache-$DOMAIN.secret ssl=/etc/apache2/sites-enabled/$DOMAIN-le-ssl.conf
-  if [ ! -s "$secret" ] || [ ! -e "$ssl" ]; then
-    say "Setting up the website $DOMAIN"; (cd "$N_DIR" && bash deploy/apache/setup-apache-webhost.sh "$DOMAIN" "$EMAIL" "$WSPORT" 2>&1 | grep -v 'assets/') || true
+  local secret=$ETC/apache-$DOMAIN.secret conf keep
+  conf=$(ssl_conf)
+  if [ ! -s "$secret" ] || [ -z "$conf" ] || ! grep -qF "$(cat "$secret" 2>/dev/null || echo none)" "$conf"; then
+    # Umbra's script rewrites this domain's site file and turns off the default site: keep a copy first.
+    if [ -d /etc/apache2 ] && [ ! -s "$secret" ]; then keep=$ETC/apache-before-$(date +%Y%m%d-%H%M%S); mkdir -p "$keep"; cp -a /etc/apache2/sites-available /etc/apache2/sites-enabled "$keep/" 2>/dev/null || true; note "A copy of this server's Apache sites is kept in $keep"; fi
+    say "Setting up the website $DOMAIN"
+    # (its closing instructions are for people setting up by hand: Umbra Fleet does those steps itself)
+    (cd "$N_DIR" && bash deploy/apache/setup-apache-webhost.sh "$DOMAIN" "$EMAIL" "$WSPORT" 2>&1 | grep -v 'assets/' | sed '/^1) Add these flags/,$d') || true
+    conf=$(ssl_conf)
   fi
   [ -s "$secret" ] || die "the website $DOMAIN could not be set up"
-  [ -e "$ssl" ] || die "there is no certificate for $DOMAIN. Point its DNS A record at this server, open ports 80 and 443, then deploy again."
+  [ -n "$conf" ] || die "there is no certificate for $DOMAIN. Point its DNS A record at this server, open ports 80 and 443, then deploy again."
+  grep -qF "$(cat "$secret")" "$conf" || entrance "$conf" || die "$DOMAIN has a certificate, but its HTTPS site ($conf) couldn't be given Umbra's entrance. Use a name of its own for the webhost, such as node1.$DOMAIN."
   WSFLAGS="--ws-listen 127.0.0.1:$WSPORT --ws-path /$(cat "$secret") --public-url wss://$DOMAIN/$(cat "$secret")"
 }
 endpoint() { if [ -n "$DOMAIN" ]; then echo "wss://$DOMAIN/$(cat "$ETC/apache-$DOMAIN.secret")"; else echo "$(curl -fsS4 --max-time 15 https://api.ipify.org || hostname -I | awk '{print $1}'):$PORT"; fi; }
