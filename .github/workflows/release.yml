@@ -40,7 +40,7 @@ jobs:
             Windows) ./dist/win-unpacked/"Umbra Fleet.exe" > app.log 2>&1 || true ;;
             macOS) "./dist/mac-arm64/Umbra Fleet.app/Contents/MacOS/Umbra Fleet" > app.log 2>&1 || true ;;
           esac
-          cat check/result.json || true
+          cat check/result.json || true; echo
           node -e 'const r=JSON.parse(require("fs").readFileSync("check/result.json"));if(!r.ok)process.exit(1);console.log("::notice title=started::"+JSON.stringify(r))' || { echo "::error title=start::$(cat check/result.json app.log 2>/dev/null | tail -12 | tr '\n' ' ')"; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
@@ -67,6 +67,8 @@ jobs:
         run: |
           mkdir out; mv all/linux/* all/windows/* all/mac/* out/
           cd out; sha256sum * > SHA256SUMS.txt; cat SHA256SUMS.txt
+          # Started from the website, the release exists already and only needs its files.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then gh release upload "$GITHUB_REF_NAME" * --clobber; exit 0; fi
           gh release create "$GITHUB_REF_NAME" * --verify-tag --title "Umbra Fleet ${GITHUB_REF_NAME#v}" --notes "**Ubuntu and Debian:** the \`.deb\` file. **Windows:** the \`.exe\` installer. **Mac:** \`arm64\` for Apple chips, \`x64\` for Intel.
 
           The Windows and Mac builds aren't signed with a paid certificate, so both systems warn the first time you open them. Check a download against \`SHA256SUMS.txt\` if you want to be sure of it."

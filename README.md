@@ -10,7 +10,7 @@ Download the file for your system from the repository's **Releases** page.
 - **Windows**: run the `.exe`. SmartScreen warns because it isn't signed with a paid certificate.
 - **Mac**: open the `.dmg` (`arm64` for Apple chips, `x64` for Intel). The first time, allow it under System Settings, Privacy & Security.
 
-To publish a new version, raise `version` in `package.json`, push, then push a tag of the same name, such as `v2.1.1`. GitHub builds the installers, starts each finished app to check it, and publishes the release.
+To publish a new version, raise `version` in `package.json`, push, then create a release on GitHub with a new tag of the same name, such as `v2.1.1` (or push that tag). GitHub builds the installers, starts each finished app to check it, and publishes the release.
 
 ## Run from source
 
