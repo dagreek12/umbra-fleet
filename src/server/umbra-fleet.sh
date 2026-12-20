@@ -5,7 +5,8 @@
 #       --webhost | --no-webhost      offer tunnels to customers
 #       --domain D --email E          hide the webhost behind a real website on D (Apache2 + Let's Encrypt)
 #       --staking | --no-staking      stake automatically, once, when the wallet has been funded
-#       --stake N|all                 how much to stake (default 2000); all = everything but 1 UMB kept for fees
+#       --stake N|all                 how much to stake (default 2000); all = everything but 1 UMB kept for fees;
+#                                     a webhost goes on until it holds enough to register
 #       --stake-again                 with --stake all: do it now even if it was done before
 #       --auto-upgrade | --no-auto-upgrade    --slot N   (N spreads servers out: 15 minutes each)
 #       --channel auto|release|main   auto = latest release, or main's version number while there are no releases
@@ -16,7 +17,7 @@
 #   umbra-fleet upgrade [--check|--force]     build the newest version, switch to it, undo if it isn't healthy
 #   umbra-fleet status | logs | restart | stop | start
 #   umbra-fleet stake N|all | unstake N | unjail | register-webhost
-#   umbra-fleet wallet-export | wallet-import (JSON on standard input) | remove
+#   umbra-fleet wallet-export | wallet-import [--replace] (JSON on standard input) | remove
 set -Eeuo pipefail
 umask 022
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
@@ -372,7 +373,7 @@ tend() {
   agent collect || return 0
   local todo; todo=$(agent todo "$STAKING" "$STAKE" "$STAKE_DONE" "$WEBHOST" "$REGISTERED" || true)
   case "$todo" in
-    "stake "*) if wallet stake "${todo#stake }" > "$STATE/last-stake" 2>&1; then STAKE_DONE=$(date -u +%FT%TZ); save; echo "Staked ${todo#stake } UMB"; else echo "Staking failed: $(tail -1 "$STATE/last-stake")"; fi;;
+    "stake "*|"stake-more "*) if stake_tx stake "${todo#* }" > "$STATE/last-stake" 2>&1; then if [ "${todo%% *}" = stake ]; then STAKE_DONE=$(date -u +%FT%TZ); save; fi; echo "Staked ${todo#* } UMB"; else echo "Staking failed: $(tail -1 "$STATE/last-stake")"; fi;;
     staked) STAKE_DONE=before; save;;
     registered) REGISTERED=before; save;;
     register) if register > "$STATE/last-register" 2>&1; then echo "Registered as a webhost"; else echo "Registration failed: $(tail -1 "$STATE/last-register")"; fi;;
@@ -380,6 +381,19 @@ tend() {
 }
 register() { local at; at=$(endpoint) || return 1; wallet register-webhost "$at" --vpn-port "$VPNPORT" || return 1; REGISTERED=$(date -u +%FT%TZ); save; }
 money() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]{1,6})?$ ]] || die "give an amount in UMB"; }
+# Umbra's tool says "included" as soon as any transaction of this wallet is, such as the
+# node's own receipt claims, which can take its place. So look at the stake itself.
+stake_tx() { # stake|unstake AMOUNT
+  local was now t i
+  for t in 1 2 3; do
+    was=$(agent staked) || { echo "error: the node is not answering" >&2; return 1; }
+    if [ "$1" = unstake ] && awk "BEGIN{exit !($2 > $was)}"; then echo "error: only $was UMB is staked" >&2; return 1; fi
+    wallet "$1" "$2" || return 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do now=$(agent staked || echo "$was"); if [ "$now" != "$was" ]; then return 0; fi; sleep 2; done
+    note "Another transaction of this node took its place"
+  done
+  echo "error: the stake did not change. Try again in a minute." >&2; return 1
+}
 halt_ok() { if [ "${1:-}" != --force ]; then agent safe || die "stopping this validator now could stop the network"; fi; }
 
 # Sourced by the tests; otherwise run the command.
@@ -395,19 +409,38 @@ case "$cmd" in
   restart) need_root; lock; load; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
   stop) need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
   start) need_root; lock; load; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
-  stake) need_root; lock; load; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; wallet stake "$amt"; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
-  unstake) need_root; lock; load; money "${1:-}"; wallet unstake "$1"; STAKE_DONE=unstaked; save; agent collect || true;;
+  stake) need_root; lock; load; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
+  unstake) need_root; lock; load; money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
   unjail) need_root; lock; load; wallet unjail; agent collect || true;;
   register-webhost) need_root; lock; load; [ "$WEBHOST" = yes ] || die "this server isn't deployed as a webhost"; register || die "the webhost could not be registered"; agent collect || true;;
   wallet-export) need_root; load; "$NODE" -e 'const f=require("fs"),[k,p]=process.argv.slice(1);const ks=JSON.parse(f.readFileSync(k));console.log("FLEETKEY "+JSON.stringify({address:ks.address,keystore:ks,passphrase:f.readFileSync(p,"utf8").replace(/\r?\n$/,"")}))' "$DATA/founder.keystore.json" "$ETC/passphrase";;
   wallet-import)
-    need_root; lock; IFS= read -r line; [ ! -e "$DATA/founder.keystore.json" ] || die "this server already has a wallet"; [ -z "$(foreign)" ] || die "an Umbra node already runs here"
-    packages; node_runtime; mkdir -p "$DATA" "$ETC"; chmod 700 "$DATA"
-    printf '%s' "$line" | "$NODE" -e 'const f=require("fs");const d=JSON.parse(f.readFileSync(0,"utf8"));if(!d.keystore||!d.keystore.address||!d.passphrase)throw new Error("not a wallet");f.writeFileSync(process.argv[2],d.passphrase+"\n",{mode:0o600});f.writeFileSync(process.argv[1],JSON.stringify(d.keystore,null,2),{mode:0o600,flag:"wx"});console.log("Wallet "+d.keystore.address+" is in place. Deploy this server next.")' "$DATA/founder.keystore.json" "$ETC/passphrase";;
+    need_root; lock; load; IFS= read -r line; live=no; old=''
+    [ -f "$CONF" ] || [ -z "$(foreign)" ] || die "an Umbra node already runs here"
+    packages; node_runtime; mkdir -p "$DATA" "$ETC"; chmod 700 "$DATA"; tmp=$(mktemp -d "$ETC/import.XXXXXX"); trap 'rm -rf "${tmp:?}"' EXIT
+    # Checked in full before anything here is touched.
+    new=$(printf '%s' "$line" | "$NODE" -e 'const f=require("fs"),c=require("crypto");const d=JSON.parse(f.readFileSync(0,"utf8")),k=d.keystore;if(!k||!/^umb1[0-9a-f]{40}$/.test(k.address)||!k.crypto||!d.passphrase)throw new Error("not a wallet");if("umb1"+c.createHash("sha3-256").update(Buffer.from(k.publicKey,"hex")).digest("hex").slice(0,40)!==k.address)throw new Error("damaged wallet");f.writeFileSync(process.argv[1]+"/pass",d.passphrase+"\n",{mode:0o600});f.writeFileSync(process.argv[1]+"/key",JSON.stringify(k,null,2),{mode:0o600});console.log(k.address)' "$tmp" 2>/dev/null) || die "that is not a working Umbra wallet. Nothing was changed."
+    if [ -e "$DATA/founder.keystore.json" ]; then
+      old=$(address); [ "$old" != "$new" ] || die "this server already has that wallet"
+      [ "${1:-}" = --replace ] || die "this server already has a wallet"
+      if systemctl is-active -q "$UNIT"; then
+        live=yes; agent unstaked || exit 1
+        halt_ok; systemctl stop "$UNIT"
+      fi
+      keep=$DATA/wallets/$old; [ ! -e "$keep" ] || mv "$keep" "$keep-$(date +%s)"; mkdir -p "$keep"; chmod 700 "$DATA/wallets" "$keep"
+      [ ! -f "$ETC/passphrase" ] || install -m 600 "$ETC/passphrase" "$keep/passphrase"
+      for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json; do [ ! -e "$DATA/$f" ] || mv "$DATA/$f" "$keep/$f"; done
+      note "The old wallet $old is kept in $keep"
+      # The new wallet's coins are not staked until somebody asks for it again.
+      if [ -f "$CONF" ]; then STAKING=no STAKE_DONE='' REGISTERED=''; save; fi
+    fi
+    install -m 600 "$tmp/pass" "$ETC/passphrase"; install -m 600 "$tmp/key" "$DATA/founder.keystore.json"
+    if [ -f "$CONF" ]; then u=$(run_user); chown -hR "$u:" "$DATA"; chown "$u:" "$ETC/passphrase"; fi
+    if [ "$live" = yes ]; then systemctl start "$UNIT"; agent health 180 || die "the wallet $new is in place but the node did not come back. Look at its log."; agent collect || true; say "Wallet $new is in use"; else say "Wallet $new is in place. Deploy this server next."; fi;;
   signing) agent signing "${1:-}";;
   remove)
     need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT" 2>/dev/null || true; systemctl disable -q --now umbra-fleet-tend.timer umbra-fleet-upgrade.timer 2>/dev/null || true
     rm -f /etc/systemd/system/umbra-fleet-tend.service /etc/systemd/system/umbra-fleet-tend.timer /etc/systemd/system/umbra-fleet-upgrade.service /etc/systemd/system/umbra-fleet-upgrade.timer /etc/systemd/system/umbra-node.service /etc/umbra/fleet.conf
     systemctl daemon-reload; rm -rf /opt/umbra-fleet; say "Removed. The wallet and chain are still in $DATA, its passphrase in $ETC/passphrase.";;
-  *) sed -n '2,22s/^# \{0,1\}//p' "$0";;
+  *) sed -n '2,23s/^# \{0,1\}//p' "$0";;
 esac

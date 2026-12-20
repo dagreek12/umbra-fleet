@@ -86,7 +86,12 @@ const spare = (a) => Math.floor(((a.spendable || 0) - 1) * 100 + 1e-6) / 100;
 async function todo([staking, stake, stakeDone, webhost, registered]) {
   const s = readJson(STATE, {}); const a = s.chain; const n = s.network; if (!a || !n || Date.now() - s.seen > 120000 || Date.now() - n.tipTime > 120000 || !n.peers) return '';
   const tried = (f) => { try { return Date.now() - fs.statSync(path.join(DIR, f)).mtimeMs < 1800000; } catch { return false; } };
-  if (staking === 'yes' && !stakeDone && stake === 'all') { const amt = spare(a); if (a.staked > 0 && amt < 1) return 'staked'; if (amt >= 1 && a.staked + amt >= (+n.params?.minStake || 2000) && !tried('last-stake')) return `stake ${amt}`; }
+  if (staking === 'yes' && !stakeDone && stake === 'all') {
+    // A webhost can't register below its own minimum, so it goes on adding coins until it is there.
+    const amt = spare(a); const goal = webhost === 'yes' ? s.webhostMin || 100000 : 0;
+    if (a.staked > 0 && amt < 1 && a.staked >= goal) return 'staked';
+    if (amt >= 1 && a.staked + amt >= (+n.params?.minStake || 2000) && !tried('last-stake')) return `${a.staked + amt >= goal ? 'stake' : 'stake-more'} ${amt}`;
+  }
   else if (staking === 'yes' && !stakeDone) { if (a.staked > 0) return 'staked'; if (a.spendable >= +stake + 0.01 && !tried('last-stake')) return `stake ${stake}`; }
   if (webhost === 'yes' && !registered) { const d = conf().DOMAIN; if (a.webhost?.vpn && (!d || String(a.webhost.endpoint).includes(d))) return 'registered'; if (a.staked >= (s.webhostMin || 100000) && a.spendable >= 0.01 && !tried('last-register')) return 'register'; }
   return '';
@@ -98,6 +103,11 @@ async function todo([staking, stake, stakeDone, webhost, registered]) {
   else if (cmd === 'safe') process.exitCode = (await safe()) ? 0 : 1;
   else if (cmd === 'health') process.exitCode = (await health(+a[0] || 180, +a[1] || 0)) ? 0 : 1;
   else if (cmd === 'height') { const s = await api('/api/status'); console.log(Date.now() - s.tipTime < 120000 ? s.height : 0); }
+  else if (cmd === 'staked') console.log((await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)).staked);
+  else if (cmd === 'unstaked') { // is it safe to take this node's wallet away?
+    let a; try { a = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); } catch { console.error('error: the node is not answering, so its stake can’t be checked. Wait until it is, or stop it first.'); process.exitCode = 1; return; }
+    if (+a.staked > 0) { console.error(`error: the wallet on this server has ${a.staked} UMB staked. Unstake it first, or this validator goes offline and is penalised.`); process.exitCode = 1; }
+  }
   else if (cmd === 'spare') { const amt = spare(await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)); if (!(amt > 0)) process.exitCode = 1; else console.log(amt); }
   else if (cmd === 'todo') console.log(await todo(a));
   else if (cmd === 'signing') { const s = await api('/api/status'); console.log((await signers(s.height, 20)).has(a[0]) ? 'FLEETSIGNING yes' : 'FLEETSIGNING no'); }

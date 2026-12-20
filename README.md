@@ -31,7 +31,7 @@ Servers need Debian or Ubuntu with systemd, 3 GB of free disk, and a sign-in as 
 2. **Servers**: add your servers, or copy them from Fleet SSH.
 3. **Deploy**: tick the servers, and for each one turn **Staking** and **Webhost** on or off. A webhost should have its own domain already pointing at the server.
 4. **Nodes**: select the new nodes and choose **Back up keys**. Do this before sending coins.
-5. Send each staking node its coins at the address shown. It stakes once by itself: a fixed amount, or with **All available** everything except 1 UMB for fees, and webhosts then register by themselves.
+5. Send each staking node its coins at the address shown. It stakes once by itself: a fixed amount, or with **All available** everything except 1 UMB for fees (a webhost keeps adding coins until it holds enough to register), and webhosts then register by themselves.
 
 ## What a deployment does
 
@@ -83,6 +83,7 @@ Automatic upgrades run code from the repository as root on every node that has t
 
 - One validator key must never run in two places: signing twice costs 5% of the stake. Taking over a node moves its data folder instead of copying it, and **Move a key to a new server** refuses while the key is still signing.
 - Stopping, restarting and upgrading are refused when they could halt the network.
+- **Upload a wallet** on the Deploy page puts your own `founder.keystore.json` on a server. The passphrase is checked on your computer first. On a server that already has a node it replaces that node's wallet, only if nothing is staked with it; the old wallet is kept in `/var/lib/umbra/wallets`, and staking stays off until you turn it on. The passphrase is stored on the server, because the node signs with it, so don't use a wallet that holds your savings.
 - Key backups are encrypted with your passphrase (scrypt and AES-256-GCM) and never written to history.
 - Amounts are always confirmed before staking or unstaking. Automatic staking happens once per deployment setting, so coins you unstake are not staked again.
 
