@@ -36,7 +36,7 @@ else {
     return (win ? dialog.showMessageBoxSync(win, ask) : dialog.showMessageBoxSync(ask)) === 0;
   }
   function create() {
-    win = new BrowserWindow({ width: 1360, height: 880, minWidth: 900, minHeight: 600, title: 'Umbra Fleet', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a2523' : '#dfe6e3', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    win = new BrowserWindow({ width: 1360, height: 880, minWidth: 900, minHeight: 600, title: 'Umbra Fleet', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1b1830' : '#ebe7f5', icon: path.join(__dirname, 'ui', 'icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
     win.loadFile(PAGE);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (e) => e.preventDefault());

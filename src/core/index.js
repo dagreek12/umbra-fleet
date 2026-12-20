@@ -20,7 +20,7 @@ const backup = require('./backup');
 const DEFAULTS = {
   hosts: [], groups: {}, options: { ConnectTimeout: '10', ServerAliveInterval: '15', ServerAliveCountMax: '3', StrictHostKeyChecking: 'accept-new' },
   jobs: [], sets: [], schedules: [], tunnels: [], runbooks: [], umbra: { common: {}, nodes: {} },
-  settings: { sshPath: '', rsyncPath: '', configFile: '', confirmOver: 20, historyKeep: 200, keepOutput: true, maxOutputKB: 1024, theme: 'system', closeToTray: false, notify: true },
+  settings: { sshPath: '', rsyncPath: '', configFile: '', confirmOver: 20, historyKeep: 200, keepOutput: true, maxOutputKB: 1024, theme: 'dark', look: 0, closeToTray: false, notify: true },
 };
 const COLLECTIONS = ['hosts', 'jobs', 'sets', 'schedules', 'tunnels', 'runbooks'];
 const RISKY = [
@@ -39,6 +39,8 @@ class Core extends EventEmitter {
     this.askpass = installAskpass(path.join(dir, 'bin'));
     this.db = { ...structuredClone(DEFAULTS), ...this.read('data.json', {}) };
     this.db.settings = { ...DEFAULTS.settings, ...this.db.settings };
+    // 2.1 brought Umbra's own night colours. Start everyone there once; the choice is theirs after that.
+    if (!this.db.settings.look) Object.assign(this.db.settings, { theme: 'dark', look: 1 });
     this.secrets = this.read('secrets.json', {});
     this.historyIndex = this.read('history.json', []);
     this.umbra = this.read('umbra-status.json', {}); this.umbraAt = 0;

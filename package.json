@@ -1,7 +1,7 @@
 {
   "name": "umbra-fleet",
   "productName": "Umbra Fleet",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Deploy, upgrade and watch Umbra nodes over SSH",
   "author": "Umbra Fleet",
   "license": "MIT",
@@ -21,6 +21,7 @@
   "build": {
     "appId": "net.umbraproject.fleet",
     "files": ["src/**/*", "package.json"],
+    "icon": "src/ui/icon.png",
     "linux": { "target": ["AppImage", "deb"], "category": "Network", "maintainer": "umbra-fleet@localhost" },
     "mac": { "target": ["dmg"], "category": "public.app-category.developer-tools" },
     "win": { "target": ["nsis"] }

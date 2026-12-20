@@ -1,7 +1,20 @@
 'use strict';
 const S = { page: 'nodes', umbra: null, umbraRun: null, sel: new Set(), find: '', job: newJob(), jobName: '', views: new Map(), view: null, scope: '*', past: null, status: {}, busy: false, starting: null };
 const PAGES = [['nodes', 'Nodes', nodesPage], ['staking', 'Staking', stakingPage], ['webhosts', 'Webhosts', webhostsPage], ['deploy', 'Deploy', deployPage], ['run', 'Run', runPage], ['servers', 'Servers', serversPage], ['status', 'Server health', statusPage], ['jobs', 'Saved jobs', jobsPage], ['runbooks', 'Runbooks', runbooksPage], ['schedules', 'Schedules', schedulesPage], ['history', 'History', historyPage], ['tunnels', 'Tunnels', tunnelsPage], ['keys', 'Keys', keysPage], ['options', 'SSH options', optionsPage], ['settings', 'Settings', settingsPage]];
-const drawNav = () => fill(document.getElementById('nav'), h('strong', null, 'Umbra Fleet'), PAGES.map(([id, label]) => [id === 'run' && h('span', { cls: 'rule' }), id === 'options' && h('span', { cls: 'gap' }), h('button', { type: 'button', 'aria-current': S.page === id ? 'page' : null, onclick: () => { S.past = null; go(id); } }, label, id === 'nodes' && badCount() > 0 && h('span', { cls: 'alert', title: 'Nodes that need attention now' }, badCount()), id === 'servers' && h('span', null, S.db.hosts.length), id === 'history' && S.db.running.length > 0 && h('span', null, S.db.running.length), id === 'tunnels' && S.db.tunnels.some((t) => t.live.state === 'up') && h('span', null, S.db.tunnels.filter((t) => t.live.state === 'up').length))]));
+// Tabs for what you watch daily, menus for the rest.
+const MENUS = [['Servers', [['servers', 'Addresses, sign-ins and groups'], ['status', 'Load, memory, disks and updates'], ['keys', 'SSH keys, agent and host keys'], ['tunnels', 'Reach private ports']]], ['Commands', [['run', 'Commands, uploads and live sessions'], ['jobs', 'Kept to run again'], ['runbooks', 'Several jobs in order'], ['schedules', 'Run jobs at set times'], ['history', 'Every run and its output']]], ['Settings', [['options', 'Every OpenSSH setting'], ['settings', 'Appearance, safety and backup']]]];
+const MAIN = ['nodes', 'staking', 'webhosts', 'deploy']; const labelOf = (id) => PAGES.find((p) => p[0] === id)[1]; let menuOpen = null;
+const badge = (id) => ({ nodes: badCount() > 0 && h('span', { cls: 'alert', title: 'Nodes that need attention now' }, badCount()), servers: S.db.hosts.length || null, history: S.db.running.length ? `${S.db.running.length} running` : null, tunnels: S.db.tunnels.filter((t) => t.live.state === 'up').length ? `${S.db.tunnels.filter((t) => t.live.state === 'up').length} open` : null }[id]);
+const visit = (id) => { menuOpen = null; S.past = null; go(id); };
+function drawNav() {
+  const nav = document.getElementById('nav'); const held = nav.contains(document.activeElement) ? document.activeElement.dataset.k : null; const key = (k) => ({ data: { k } });
+  const menu = ([name, items]) => { const on = items.some(([id]) => id === S.page); const isOpen = menuOpen === name; const toggle = h('button', { type: 'button', cls: 'tab' + (on ? ' on' : ''), 'aria-haspopup': 'true', 'aria-expanded': String(isOpen), ...key(name), onclick: () => { menuOpen = isOpen ? null : name; drawNav(); }, onkeydown: (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); menuOpen = name; drawNav(); nav.querySelector('.menu li button')?.focus(); } } }, on ? `${name}: ${labelOf(S.page)}` : name, name === 'Commands' && S.db.running.length > 0 && h('span', { cls: 'lamp', data: { s: 'running' }, title: 'Something is running' }));
+    const list = isOpen && h('ul', { onkeydown: (e) => { const b = [...e.currentTarget.querySelectorAll('button')]; const i = b.indexOf(document.activeElement); if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[(i + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % b.length].focus(); } } }, items.map(([id, text]) => h('li', null, h('button', { type: 'button', 'aria-current': S.page === id ? 'page' : null, ...key(id), onclick: () => visit(id) }, h('span', null, labelOf(id)), badge(id) && h('span', { cls: 'soft' }, badge(id)), h('small', null, text))))); return h('div', { cls: 'menu' }, toggle, list); };
+  fill(nav, h('button', { type: 'button', cls: 'brand', title: 'Nodes', ...key('brand'), onclick: () => visit('nodes') }, h('img', { src: 'logo.svg', alt: '' }), 'Umbra Fleet'), h('nav', { cls: 'row', 'aria-label': 'Main' }, MAIN.map((id) => h('button', { type: 'button', cls: 'tab', 'aria-current': S.page === id ? 'page' : null, ...key(id), onclick: () => visit(id) }, labelOf(id), badge(id))), h('span', { cls: 'sep' }), MENUS.map(menu)),
+    h('div', { cls: 'right' }, h('button', { type: 'button', cls: 'find', 'aria-label': 'Quick search', ...key('find'), onclick: quickSearch }, h('span', null, 'Search'), h('kbd', null, 'Ctrl K')), h('button', { type: 'button', cls: 'theme', title: 'Switch between night and day', 'aria-label': 'Switch between night and day', ...key('theme'), onclick: () => { S.quiet = true; call('saveSettings', { theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark' }).catch(fail); } }, h('i'))));
+  if (held) nav.querySelector(`[data-k="${held}"]`)?.focus();
+}
+addEventListener('pointerdown', (e) => { if (menuOpen && !e.target.closest('.menu')) { menuOpen = null; drawNav(); } });
 const badCount = () => Object.values(S.umbra.status).filter((s) => s.problems?.[0]?.[0] === 2).length;
 function render() { drawNav(); const m = document.getElementById('main'); const y = m.scrollTop; const p = S.page; fill(m, PAGES.find((x) => x[0] === p)[2]()); if (S.drawn === p) m.scrollTop = y; else m.scrollTop = 0; S.drawn = p; }
 function go(page) { S.page = page; render(); }
@@ -24,7 +37,11 @@ window.fleet.on((name, d) => {
   else if (name === 'runbook') { S.db.books[d.id] = d; if (S.page === 'runbooks') render(); }
   else if (name === 'error') toast(d, true);
 });
-addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && S.page === 'run' && S.sel.size && !document.querySelector('dialog')) { e.preventDefault(); S.start().catch(fail); } });
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && menuOpen) { menuOpen = null; drawNav(); }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && S.db && !document.querySelector('dialog')) { e.preventDefault(); quickSearch(); }
+  if (e.altKey && /^[1-4]$/.test(e.key) && !document.querySelector('dialog')) { e.preventDefault(); visit(MAIN[e.key - 1]); }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && S.page === 'run' && S.sel.size && !document.querySelector('dialog')) { e.preventDefault(); S.start().catch(fail); } });
 for (const n of ['dragover', 'drop']) addEventListener(n, (e) => { if (!e.target.closest?.('textarea')) e.preventDefault(); });
 (async () => {
   [S.db, S.catalog, S.umbra] = await Promise.all([call('getState'), call('getCatalog'), call('umbraState')]);

@@ -42,6 +42,12 @@ sudo umbra-fleet deploy --staking --stake 2000 --webhost --domain www.example.co
 
 `umbra-fleet help` lists every flag and command.
 
+## Finding your way
+
+The main pages are tabs across the top, and everything else is in three menus. **Ctrl+K** jumps to any page or node, and can open a terminal or run a command on any server. **Alt+1** to **Alt+4** open the four main pages.
+
+On **Nodes**, the eclipse is your fleet: validators on the inner orbit, webhosts on the outer. The bright ring is the healthy share. Click a node for its details and history.
+
 ## Upgrades
 
 **Upgrade** does one node at a time. With automatic upgrades on, each server looks every six hours, at its own time.
