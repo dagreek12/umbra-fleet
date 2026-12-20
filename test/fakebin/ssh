@@ -22,6 +22,7 @@ if (/^pw/.test(host) || host === 'alias') {
   if (ask("u@other's password: ")) { console.error('LEAKED'); process.exit(9); }
 }
 if (N) { console.error(`Authenticated to ${host} ([1.2.3.4]:22) using "publickey".`); if (host === 'busy') { console.error('bind: Address already in use'); process.exit(255); } setInterval(() => {}, 1e6); return; }
-const env = { PATH: path.join(__dirname) + '/remote:' + process.env.PATH, HOME: process.env.FAKE_HOME || '/tmp', FAKE_HOST: host };
+const env = { PATH: path.join(__dirname) + '/remote:' + process.env.PATH, HOME: process.env.FAKE_HOME || '/tmp', FAKE_HOST: host, ...JSON.parse(process.env.FAKE_ENV || '{}') };
+if (process.env.FAKE_STATUS && cmd.includes('FLEETSTATUS')) { const f = path.join(process.env.FAKE_STATUS, host + '.json'); console.log('FLEETSTATUS ' + (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim() : '{"installed":false,"other":0}')); process.exit(0); }
 const c = spawn('sh', cmd ? ['-c', cmd] : ['-s'], { env, stdio: 'inherit' });
 c.on('exit', (code, s) => process.exit(s ? 255 : code));

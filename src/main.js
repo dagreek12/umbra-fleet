@@ -24,19 +24,19 @@ else {
   function apply(s) {
     nativeTheme.themeSource = ['light', 'dark'].includes(s.theme) ? s.theme : 'system';
     if (s.closeToTray && !tray) {
-      tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'ui', 'tray.png'))); tray.setToolTip('Fleet SSH');
-      tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Fleet SSH', click: show }, { label: 'Quit', click: () => app.quit() }])); tray.on('click', show);
+      tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'ui', 'tray.png'))); tray.setToolTip('Umbra Fleet');
+      tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Umbra Fleet', click: show }, { label: 'Quit', click: () => app.quit() }])); tray.on('click', show);
     } else if (!s.closeToTray && tray) { tray.destroy(); tray = null; }
   }
   function show() { if (!win) create(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } }
   function mayQuit() {
     const busy = [...core.runs.values()].filter((r) => !r.silent).length; const up = [...core.tunnels.values()].filter((t) => t.wanted).length;
     if (!busy && !up) return true;
-    const ask = { type: 'warning', message: 'Quit Fleet SSH?', detail: [busy && `${busy} run${busy > 1 ? 's' : ''} in progress will be cancelled.`, up && `${up} tunnel${up > 1 ? 's' : ''} will close.`].filter(Boolean).join(' '), buttons: ['Quit', 'Keep open'], defaultId: 1, cancelId: 1 };
+    const ask = { type: 'warning', message: 'Quit Umbra Fleet?', detail: [busy && `${busy} run${busy > 1 ? 's' : ''} in progress will be cancelled.`, up && `${up} tunnel${up > 1 ? 's' : ''} will close.`].filter(Boolean).join(' '), buttons: ['Quit', 'Keep open'], defaultId: 1, cancelId: 1 };
     return (win ? dialog.showMessageBoxSync(win, ask) : dialog.showMessageBoxSync(ask)) === 0;
   }
   function create() {
-    win = new BrowserWindow({ width: 1360, height: 880, minWidth: 900, minHeight: 600, title: 'Fleet SSH', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a2523' : '#dfe6e3', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+    win = new BrowserWindow({ width: 1360, height: 880, minWidth: 900, minHeight: 600, title: 'Umbra Fleet', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a2523' : '#dfe6e3', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
     win.loadFile(PAGE);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (e) => e.preventDefault());

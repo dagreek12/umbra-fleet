@@ -1,0 +1,412 @@
+#!/bin/bash
+# umbra-fleet: installs, upgrades and looks after one Umbra node on this server.
+#
+#   umbra-fleet deploy [flags]        install or change the node (run again any time; it keeps what you don't mention)
+#       --webhost | --no-webhost      offer tunnels to customers
+#       --domain D --email E          hide the webhost behind a real website on D (Apache2 + Let's Encrypt)
+#       --staking | --no-staking      stake automatically, once, when the wallet has been funded
+#       --stake N                     how much to stake (default 2000)
+#       --auto-upgrade | --no-auto-upgrade    --slot N   (N spreads servers out: 15 minutes each)
+#       --channel auto|release|main   auto = latest release, or main's version number while there are no releases
+#       --repo OWNER/NAME  --region CC  --cover LEVEL  --port N  --seeds A,B  --extra "node flags"
+#       --genesis FILE --genesis-hash HASH     another network than Umbra's mainnet
+#       --admin-key "ssh-... key"     who may sign in as the umbra user
+#       --take-over                   adopt a node that already runs here (moves its data folder)
+#   umbra-fleet upgrade [--check|--force]     build the newest version, switch to it, undo if it isn't healthy
+#   umbra-fleet status | logs | restart | stop | start
+#   umbra-fleet stake N | unstake N | unjail | register-webhost
+#   umbra-fleet wallet-export | wallet-import (JSON on standard input) | remove
+set -Eeuo pipefail
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+BASE=/opt/umbra-fleet; ETC=/etc/umbra; DATA=/var/lib/umbra; STATE=/var/lib/umbra-fleet; CONF=$ETC/fleet.conf
+NODE=$BASE/node/bin/node; CUR=$BASE/current; UNIT=umbra-node; ADMIN=umbra; SVC=umbra-node; API=8787; METRICS=9464; WSPORT=7443; VPNPORT=51820
+GH_API=${GH_API:-https://api.github.com}; GH_RAW=${GH_RAW:-https://raw.githubusercontent.com}; GH_TAR=${GH_TAR:-https://codeload.github.com}; NODE_DIST=${NODE_DIST:-https://nodejs.org/dist/latest-v24.x}
+MAINNET_HASH=0fd613338f5c18a4820e83bee0f14cfd64911b5270c25c6d40ac710866b568d0
+MAINNET_SEEDS=seed1.umbraproject.net:7447,seed2.umbraproject.net:7447,seed3.umbraproject.net:7447
+
+say() { echo "==> $*" || true; }
+note() { echo "    $*" || true; }
+die() { echo "error: $*" >&2; exit 1; }
+trap 'echo "error: \"${BASH_COMMAND%%$'"'"'\n'"'"'*}\" failed (line $LINENO)" >&2' ERR
+need_root() { [ "$(id -u)" = 0 ] || die "run this as root (sudo umbra-fleet ...)"; }
+lock() { mkdir -p /run; exec 9>/run/umbra-fleet.lock; flock -w "${1:-900}" 9 || die "another umbra-fleet task is still running on this server"; }
+get() { curl -fsSL --retry 3 --connect-timeout 15 --max-time "${3:-600}" "$1" -o "$2"; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+
+# ---- settings, kept between runs
+KEYS="REPO CHANNEL WEBHOST DOMAIN EMAIL STAKING STAKE STAKE_DONE REGISTERED AUTO SLOT REGION COVER PORT SEEDS EXTRA GENESIS_HASH VERSION COMMIT BAD TEST_CRYPTO"
+REPO=dagreek12/Umbra CHANNEL=auto WEBHOST=no DOMAIN='' EMAIL='' STAKING=no STAKE=2000 STAKE_DONE='' REGISTERED='' AUTO=no SLOT=0 REGION='' COVER=off PORT=7447 SEEDS=$MAINNET_SEEDS EXTRA='' GENESIS_HASH=$MAINNET_HASH VERSION='' COMMIT='' BAD='' TEST_CRYPTO=${TEST_CRYPTO:-}
+load() { if [ -r "$CONF" ]; then . "$CONF"; fi; }
+save() { mkdir -p "$ETC"; local k; { echo "# written by umbra-fleet"; for k in $KEYS; do printf '%s=%q\n' "$k" "${!k}"; done; } > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"; }
+run_user() { if [ "$WEBHOST" = yes ]; then echo root; else echo "$SVC"; fi; }
+# Runs a command as the user the node runs as.
+as_node() { local u; u=$(run_user); if [ "$u" = root ]; then env HOME="$DATA" "$@"; else runuser -u "$u" -- env HOME="$DATA" "$@"; fi; }
+agent() { "$NODE" "$BASE/agent.js" "$@"; }
+wallet() { (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$ETC/network.json" --passphrase-file "$ETC/passphrase" --json); }
+
+# ---- pieces of a deployment
+packages() {
+  local want=(sudo curl ca-certificates tar xz-utils openssl util-linux procps) miss=() p
+  if [ "$WEBHOST" = yes ]; then want+=(wireguard-tools iptables iproute2); fi
+  command -v apt-get >/dev/null || die "this needs Debian or Ubuntu (apt-get was not found)"
+  for p in "${want[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || miss+=("$p"); done
+  if [ ${#miss[@]} -gt 0 ]; then say "Installing ${miss[*]}"; export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=300 update -q >/dev/null; apt-get -o DPkg::Lock::Timeout=300 install -y -q "${miss[@]}" >/dev/null; fi
+}
+clock() {
+  command -v timedatectl >/dev/null || return 0
+  timedatectl set-ntp true 2>/dev/null || true
+  [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo yes)" = yes ] || note "The clock isn't synchronised yet. Validators need it within 15 seconds."
+}
+service_user() { id "$SVC" >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin --user-group "$SVC"; }
+admin_user() {
+  say "Setting up the $ADMIN user"
+  if ! id "$ADMIN" >/dev/null 2>&1; then
+    if getent group "$ADMIN" >/dev/null; then useradd --create-home --home-dir "/home/$ADMIN" --shell /bin/bash -g "$ADMIN" "$ADMIN"; else useradd --create-home --home-dir "/home/$ADMIN" --shell /bin/bash --user-group "$ADMIN"; fi
+  elif [ "$(getent passwd "$ADMIN" | cut -d: -f7)" != /bin/bash ]; then usermod --shell /bin/bash "$ADMIN"; fi
+  local home t; home=$(getent passwd "$ADMIN" | cut -d: -f6)
+  # An older hand-made install may have used the node's data folder as this user's home.
+  if [ "$home" = "$DATA" ]; then home=/home/$ADMIN; mkdir -p "$home"; usermod --home "$home" "$ADMIN"; chown "$ADMIN:" "$home"; fi
+  t=$(mktemp); echo "$ADMIN ALL=(ALL:ALL) NOPASSWD: ALL" > "$t"
+  visudo -cqf "$t" || die "the sudo rule was refused"
+  install -m 440 -o root -g root "$t" "/etc/sudoers.d/90-$ADMIN"
+  if [ -n "$ADMIN_KEY" ]; then
+    # Written as that user, so a link planted in its home can't point root at another file.
+    runuser -u "$ADMIN" -- bash -c 'umask 077; mkdir -p "$1/.ssh"; f=$1/.ssh/authorized_keys; touch "$f"; if ! grep -qF -- "$(echo "$2" | cut -d" " -f2)" "$f"; then if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then echo >> "$f"; fi; echo "$2" >> "$f"; fi' _ "$home" "$ADMIN_KEY"
+    note "$ADMIN has root through sudo and signs in with your SSH key only"
+  fi
+  if command -v sshd >/dev/null && sshd -T 2>/dev/null | grep -qi '^allow\(users\|groups\) '; then note "This server's sshd limits who may sign in (AllowUsers or AllowGroups). Add $ADMIN there."; fi
+}
+node_runtime() {
+  local arch sums line f have=''
+  case "$(uname -m)" in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) die "no Node.js build for $(uname -m)";; esac
+  if [ -x "$NODE" ]; then have=$("$NODE" -v); fi
+  sums=$(mktemp); if ! get "$NODE_DIST/SHASUMS256.txt" "$sums" 60; then if [ -n "$have" ]; then note "Keeping Node.js $have (nodejs.org did not answer)"; return 0; fi; die "Node.js could not be downloaded"; fi
+  line=$(grep -E "node-v[0-9.]+-linux-$arch\.tar\.xz$" "$sums" | head -1 || true); f=${line##* }; [ -n "$f" ] || die "no Node.js for linux-$arch was found"
+  case "$f" in "node-$have-"*) return 0;; esac
+  say "Installing ${f%-linux*}"
+  local w; w=$(mktemp -d); get "$NODE_DIST/$f" "$w/$f"
+  (cd "$w" && echo "$line" | sha256sum -c --quiet -) || die "the Node.js download was damaged"
+  mkdir -p "$BASE"; rm -rf "${BASE:?}/node.new" "${BASE:?}/node.old"; mkdir "$BASE/node.new"; tar -xJf "$w/$f" -C "$BASE/node.new" --strip-components=1 --no-same-owner
+  if [ -d "$BASE/node" ]; then mv "$BASE/node" "$BASE/node.old"; fi; mv "$BASE/node.new" "$BASE/node"
+}
+
+# Decides what the newest version is: sets T_REF (git ref), T_VER, T_WHAT
+newest() {
+  local t code tag; t=$(mktemp); T_REF=''; T_COMMIT=''
+  if [ "$CHANNEL" != main ]; then
+    code=$(curl -sSL --retry 3 --max-time 60 -o "$t" -w '%{http_code}' "$GH_API/repos/$REPO/releases/latest") || code=000
+    if [ "$code" = 200 ]; then
+      tag=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).tag_name' "$t")
+      [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]] || die "the release has an unusable tag name"
+      T_REF=refs/tags/$tag T_VER=${tag#v} T_WHAT="release $tag"; return 0
+    fi
+    [ "$code" = 404 ] || die "GitHub did not answer when asked for the latest release (HTTP $code)"
+    [ "$CHANNEL" = auto ] || die "$REPO has no published release yet. Use --channel auto to follow main until it does."
+  fi
+  get "$GH_RAW/$REPO/main/app/package.json" "$t" 60 || die "could not read $REPO on GitHub"
+  T_VER=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$t"); T_REF=refs/heads/main; T_WHAT="version $T_VER from main"
+  if [ "$CHANNEL" = main ]; then T_COMMIT=$(curl -fsSL --max-time 60 -H 'Accept: application/vnd.github.sha' "$GH_API/repos/$REPO/commits/main" || true); fi
+  [[ "$T_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "the version on GitHub is not readable"
+}
+due() { # is the newest version one this server should install?
+  if [ "$CHANNEL" = main ]; then [ -n "$T_COMMIT" ] && [ "$T_COMMIT" != "$COMMIT" ] && [ "$T_COMMIT" != "$BAD" ]; else newer "$T_VER" "${VERSION:-0}" && [ "$T_VER" != "$BAD" ]; fi
+}
+# Downloads and builds T_REF into its own folder: sets N_DIR, N_VER, N_COMMIT
+build() {
+  rm -rf "${BASE:?}"/build.* # left by a failed attempt; the lock is ours
+  local w out; w=$(mktemp -d "$BASE/build.XXXXXX"); chmod 755 "$w"
+  say "Downloading $T_WHAT of $REPO"
+  get "$GH_TAR/$REPO/tar.gz/$T_REF" "$w/src.tgz"
+  N_COMMIT=$(gzip -dc "$w/src.tgz" 2>/dev/null | head -c 2048 | tr -d '\0' | grep -aoE 'comment=[0-9a-f]{40,64}' | head -1 | cut -d= -f2 || true)
+  mkdir "$w/src"; tar -xzf "$w/src.tgz" -C "$w/src" --strip-components=1 --no-same-owner
+  [ -f "$w/src/app/scripts/node.js" ] || die "that download is not the Umbra source"
+  say "Building"
+  chown -R "$SVC:$SVC" "$w"
+  # Nothing from the download runs as root while it is being built and tested.
+  local quiet=(runuser -u "$SVC" -- env HOME="$w" npm_config_cache="$w/.npm" PATH="$BASE/node/bin:$PATH" ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1})
+  (cd "$w/src" && "${quiet[@]}" bash scripts/build.sh --no-zip >/dev/null)
+  out=$w/src/dist/umbra-node; [ -f "$out/scripts/node.js" ] || out=$w/src/app
+  (cd "$out" && "${quiet[@]}" npm install --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null)
+  say "Testing the build (Umbra's own self-test)"
+  if ! (cd "$out" && "${quiet[@]}" timeout 900 "$NODE" scripts/selftest.js > "$w/test.log" 2>&1); then tail -15 "$w/test.log" >&2; die "the self-test failed, so this version was not installed"; fi
+  N_VER=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$out/package.json"); [[ "$N_VER" =~ ^[0-9A-Za-z.-]+$ ]] || die "unreadable version"
+  mkdir -p "$BASE/releases"; N_DIR=$BASE/releases/$N_VER-${N_COMMIT:0:12}
+  if [ -e "$N_DIR" ]; then N_DIR=$N_DIR.$(date +%s); fi
+  cp "$w/src/mainnet/genesis.json" "$out/mainnet-genesis.json" 2>/dev/null || true
+  mv "$out" "$N_DIR"; chown -hR root:root "$N_DIR"; chmod -R go-w "$N_DIR"
+}
+genesis() {
+  local src=$1 seeds log
+  if [ -n "$GENESIS_FILE" ]; then src=$GENESIS_FILE; elif [ -f "$ETC/genesis.json" ]; then src=$ETC/genesis.json; fi
+  [ -f "$src" ] || die "no genesis file was found"
+  # Checked with Umbra's own tool: a different genesis is a different network.
+  log=$(mktemp); (cd "$N_DIR" && env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/verify-genesis.js "$src" --expect "$GENESIS_HASH" >"$log" 2>&1) || { tail -5 "$log" >&2; die "the genesis file is not the expected network"; }
+  [ "$src" = "$ETC/genesis.json" ] || install -m 644 "$src" "$ETC/genesis.json"
+  seeds=$("$NODE" -p 'JSON.stringify(["127.0.0.1:"+process.argv[1],...process.argv[2].split(",").filter(Boolean)])' "$PORT" "$SEEDS")
+  printf '{"mode":"network","light":true,"genesis":"genesis.json","seeds":%s,"listen":false}\n' "$seeds" > "$ETC/network.json"
+}
+# Node processes on this server that our service didn't start.
+foreign() {
+  local p main=0
+  if [ -f "$CONF" ]; then main=$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null || echo 0); fi
+  for p in $(pgrep -f 'scripts/node\.js .*--genesis' || true); do
+    if [ "$p" = "$main" ] || [ "$p" = $$ ]; then continue; fi
+    case "$(readlink "/proc/$p/exe" 2>/dev/null || true)" in *node*) echo "$p";; esac
+  done
+}
+take_over() {
+  local pid=$1 cwd a=() i d='' pf='' unit
+  [[ "$pid" =~ ^[0-9]+$ ]] || die "several Umbra nodes run on this server (processes: $(echo $1)). Umbra Fleet looks after one node per server, so none were touched."
+  cwd=$(readlink "/proc/$pid/cwd"); mapfile -d '' -t a < "/proc/$pid/cmdline"
+  for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in
+    --data) d=${a[i+1]};; --passphrase-file) pf=${a[i+1]};; --port) PORT=${a[i+1]};; --seeds) SEEDS=${a[i+1]};; --region) REGION=${a[i+1]};; --cover) COVER=${a[i+1]};; esac; done
+  [ -n "$d" ] && [ -n "$pf" ] || die "the running node gives no --data and --passphrase-file, so it can't be taken over"
+  d=$(cd "$cwd" && realpath "$d"); pf=$(cd "$cwd" && realpath "$pf"); [ -f "$d/founder.keystore.json" ] || die "no wallet was found in $d"
+  if [ "$d" != "$DATA" ] && [ -e "$DATA/founder.keystore.json" ]; then die "$DATA already holds another wallet"; fi
+  say "Taking over the running node (data in $d)"
+  if [ "$pf" != "$ETC/passphrase" ]; then install -m 600 "$pf" "$ETC/passphrase"; fi
+  unit=$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+  case "$unit" in umbra*.service) systemctl disable --now "$unit" >/dev/null 2>&1 || true; note "Stopped and disabled $unit";; esac
+  kill "$pid" 2>/dev/null || true
+  for i in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; sleep 1; fi
+  sleep 6; [ -z "$(foreign)" ] || die "something started the old node again. Turn that off first; two copies of one validator key lose 5% of the stake."
+  if [ "$d" != "$DATA" ]; then
+    mkdir -p "$(dirname "$DATA")"; if [ -d "$DATA" ]; then mv "$DATA" "$DATA.before-$(date +%s)"; fi
+    # Moved, not copied: the old start script must not find this key again.
+    mv "$d" "$DATA"; note "Moved its data folder to $DATA"
+  fi
+}
+make_wallet() {
+  mkdir -p "$DATA"; chmod 700 "$DATA"
+  if [ -f "$DATA/founder.keystore.json" ]; then [ -s "$ETC/passphrase" ] || die "there is a wallet in $DATA but no passphrase in $ETC/passphrase"; return 0; fi
+  say "Creating this node's wallet"
+  [ -s "$ETC/passphrase" ] || (umask 077; openssl rand -base64 33 > "$ETC/passphrase")
+  (cd "$CUR" && env HOME="$DATA" ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/keygen.js --out "$DATA" --passphrase-file "$ETC/passphrase" >/dev/null)
+  note "Back it up from Umbra Fleet before you send coins to it"
+}
+website() { # Umbra's own Apache2 script, unchanged
+  WSFLAGS=''
+  [ "$WEBHOST" = yes ] && [ -n "$DOMAIN" ] || return 0
+  local secret=$ETC/apache-$DOMAIN.secret ssl=/etc/apache2/sites-enabled/$DOMAIN-le-ssl.conf
+  if [ ! -s "$secret" ] || [ ! -e "$ssl" ]; then
+    say "Setting up the website $DOMAIN"; (cd "$N_DIR" && bash deploy/apache/setup-apache-webhost.sh "$DOMAIN" "$EMAIL" "$WSPORT" 2>&1 | grep -v 'assets/') || true
+  fi
+  [ -s "$secret" ] || die "the website $DOMAIN could not be set up"
+  [ -e "$ssl" ] || die "there is no certificate for $DOMAIN. Point its DNS A record at this server, open ports 80 and 443, then deploy again."
+  WSFLAGS="--ws-listen 127.0.0.1:$WSPORT --ws-path /$(cat "$secret") --public-url wss://$DOMAIN/$(cat "$secret")"
+}
+endpoint() { if [ -n "$DOMAIN" ]; then echo "wss://$DOMAIN/$(cat "$ETC/apache-$DOMAIN.secret")"; else echo "$(curl -fsS4 --max-time 15 https://api.ipify.org || hostname -I | awk '{print $1}'):$PORT"; fi; }
+units() {
+  local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API --api-host 127.0.0.1 --metrics-port $METRICS --cover $COVER"
+  if [ -n "$SEEDS" ]; then flags="$flags --seeds $SEEDS"; fi
+  if [ -n "$REGION" ]; then flags="$flags --region $REGION"; fi
+  if [ "$WEBHOST" = yes ]; then flags="$flags --vpn-server $VPNPORT $WSFLAGS"; fi
+  if [ -n "$EXTRA" ]; then flags="$flags $EXTRA"; fi
+  # A webhost needs root for WireGuard and NAT; a plain validator gets no privileges at all.
+  if [ "$u" != root ]; then hard=$'NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths='"$DATA"; fi
+  chown -hR "$u:" "$DATA"; chown "$u:" "$ETC/passphrase"; chmod 600 "$ETC/passphrase"
+  if [ -f "/etc/systemd/system/$UNIT.service" ] && ! grep -q 'umbra-fleet' "/etc/systemd/system/$UNIT.service"; then cp "/etc/systemd/system/$UNIT.service" "$ETC/$UNIT.service.before-fleet"; fi
+  cat > "/etc/systemd/system/$UNIT.service" <<U
+# written by umbra-fleet; change it with: umbra-fleet deploy
+[Unit]
+Description=Umbra node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$u
+WorkingDirectory=$CUR
+Environment=HOME=$DATA${TEST_CRYPTO:+ UMBRA_TEST_CRYPTO=1}
+ExecStart=$NODE scripts/node.js $flags
+Restart=always
+RestartSec=5
+TimeoutStopSec=60
+LimitNOFILE=65536
+$hard
+
+[Install]
+WantedBy=multi-user.target
+U
+  cat > /etc/systemd/system/umbra-fleet-tend.service <<U
+[Unit]
+Description=Umbra Fleet: collect statistics, finish staking and registration
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/umbra-fleet tend
+U
+  cat > /etc/systemd/system/umbra-fleet-tend.timer <<U
+[Unit]
+Description=Umbra Fleet statistics, every minute
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
+U
+  cat > /etc/systemd/system/umbra-fleet-upgrade.service <<U
+[Unit]
+Description=Umbra Fleet: automatic upgrade
+
+[Service]
+Type=oneshot
+TimeoutStartSec=3600
+ExecStart=/usr/local/sbin/umbra-fleet auto
+U
+  m=$(( (10#$SLOT % 24) * 15 ))
+  cat > /etc/systemd/system/umbra-fleet-upgrade.timer <<U
+[Unit]
+Description=Umbra Fleet: look for a new version every six hours, each server at its own time
+
+[Timer]
+OnCalendar=*-*-* $(printf '%02d/6:%02d:00' $((m / 60)) $((m % 60)))
+
+[Install]
+WantedBy=timers.target
+U
+  systemctl daemon-reload
+  systemctl enable -q "$UNIT"
+}
+timers() {
+  systemctl enable -q --now umbra-fleet-tend.timer
+  if [ "$AUTO" = yes ]; then systemctl enable -q umbra-fleet-upgrade.timer; systemctl restart umbra-fleet-upgrade.timer; else systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; fi
+}
+firewall() {
+  command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active' || return 0
+  ufw allow "$PORT/tcp" >/dev/null; note "Opened TCP $PORT in the firewall"
+  if [ "$WEBHOST" = yes ] && [ -z "$DOMAIN" ]; then ufw allow "$VPNPORT/udp" >/dev/null; note "Opened UDP $VPNPORT in the firewall"; fi
+}
+point_at() { ln -sfn "$1" "$CUR.new"; mv -Tf "$CUR.new" "$CUR"; }
+tidy() { # keep this version and the newest three
+  local d keep; keep=$(readlink -f "$CUR")
+  for d in $(ls -1dt "$BASE"/releases/*/ 2>/dev/null | tail -n +4); do d=$(basename "$d"); if [ "$BASE/releases/$d" != "$keep" ]; then rm -rf "${BASE:?}/releases/${d:?}"; fi; done
+  rm -rf "${BASE:?}"/build.*
+}
+
+# ---- commands
+deploy() {
+  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no; local was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;;
+      --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key)
+        [ $# -ge 2 ] || die "$1 needs a value"
+        case "$1" in --domain) DOMAIN=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
+      *) die "unknown flag $1";;
+    esac; shift
+  done
+  # These values end up in a systemd unit, so each must be exactly what it claims to be.
+  [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "--repo takes OWNER/NAME"
+  [[ "$CHANNEL" =~ ^(auto|release|main)$ ]] || die "--channel takes auto, release or main"
+  [[ -z "$DOMAIN" || "$DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$ ]] || die "\"$DOMAIN\" is not a domain name"
+  [[ -z "$DOMAIN" || "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || die "a webhost with a domain needs --email, for its certificate"
+  [[ "$STAKE" =~ ^[0-9]+(\.[0-9]{1,6})?$ ]] || die "--stake takes a number of UMB"
+  [[ "$SLOT" =~ ^[0-9]{1,4}$ ]] || die "--slot takes a number"; [[ "$PORT" =~ ^[0-9]{2,5}$ ]] || die "--port takes a port number"
+  [[ "$REGION" =~ ^([A-Za-z]{2})?$ ]] || die "--region takes a two-letter country code"; [[ "$COVER" =~ ^(off|low|medium|high|spam)$ ]] || die "--cover takes off, low, medium, high or spam"
+  local ok_seeds='^[A-Za-z0-9.:,/_-]*$' ok_extra='^[A-Za-z0-9 ./:,=_-]*$' ok_key='^(ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]+ [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$'
+  [[ "$SEEDS" =~ $ok_seeds ]] || die "--seeds takes host:port,host:port"; [[ "$GENESIS_HASH" =~ ^[0-9a-f]{64}$ ]] || die "--genesis-hash takes 64 hex digits"
+  [[ "$EXTRA" =~ $ok_extra ]] || die "--extra has characters that aren't allowed"
+  [[ -z "$ADMIN_KEY" || "$ADMIN_KEY" =~ $ok_key ]] || die "--admin-key is not a public key"
+  if [ "$STAKE" != "$old_stake" ]; then STAKE_DONE=''; fi
+  if [ "$DOMAIN" != "$old_domain" ]; then REGISTERED=''; fi
+  [ "$(df -Pk /opt | awk 'NR==2{print $4}')" -gt 3000000 ] || die "less than 3 GB is free on this server"
+  [ "$(awk '/^MemTotal/{print $2}' /proc/meminfo)" -gt 900000 ] || note "This server has under 1 GB of memory. Umbra asks for 1 to 2 GB."
+  pids=$(foreign)
+  if [ -n "$pids" ] && [ $TAKE = no ]; then die "an Umbra node already runs here that Umbra Fleet didn't install (process $(echo $pids)). Choose \"take over\" to adopt it with its wallet and data."; fi
+  packages; clock; mkdir -p "$BASE" "$ETC" "$STATE"; service_user; node_runtime
+  newest
+  if [ -z "$VERSION" ] || [ ! -e "$CUR/scripts/node.js" ] || due; then build; else N_DIR=$(readlink -f "$CUR") N_VER=$VERSION N_COMMIT=$COMMIT; note "Umbra $VERSION is already the newest"; fi
+  if [ -f "$CONF" ] && systemctl is-active -q "$UNIT" 2>/dev/null; then was_running=yes; fi
+  # A running validator must not leave the network short of signatures.
+  if [ $was_running = yes ]; then agent safe || die "restarting this validator now could stop the network. Nothing was changed."; fi
+  if [ -n "$pids" ]; then take_over "$pids"; fi
+  admin_user
+  genesis "$N_DIR/mainnet-genesis.json"
+  previous=$(readlink -f "$CUR" 2>/dev/null || true); local pver=$VERSION pcom=$COMMIT
+  website
+  if [ $was_running = yes ]; then systemctl stop "$UNIT"; fi
+  point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; make_wallet; units; save
+  say "Starting the node"; systemctl restart "$UNIT"; firewall
+  if ! agent health 180; then
+    journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
+    if [ $was_running = yes ] && [ -n "$previous" ] && [ "$previous" != "$N_DIR" ]; then point_at "$previous"; VERSION=$pver COMMIT=$pcom BAD=$N_VER; save; systemctl restart "$UNIT"; die "the node did not come up on $N_VER, so $pver was put back"; fi
+    die "the node did not come up. Its last messages are above."
+  fi
+  timers; tidy; agent collect || true
+  say "Done: Umbra $VERSION is running"; note "Wallet address: $(address)"
+  if [ "$STAKING" = yes ] && [ -z "$STAKE_DONE" ]; then note "Send $STAKE UMB plus a little for fees to that address. It is then staked by itself."; fi
+  if [ "$WEBHOST" = yes ] && [ -z "$REGISTERED" ]; then note "The webhost registers itself once enough is staked."; fi
+  if [ "$AUTO" = yes ]; then note "Automatic upgrades are on"; else note "Automatic upgrades are off"; fi
+}
+address() { "$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).address' "$DATA/founder.keystore.json"; }
+upgrade() {
+  need_root; lock; load; [ -n "$VERSION" ] || die "Umbra Fleet hasn't deployed a node here yet"
+  local mode=${1:-} before prev pver pcom; newest
+  if [ "$mode" = --check ]; then if due; then echo "Available: $T_WHAT (installed: $VERSION)"; else echo "Up to date: $VERSION"; fi; return 0; fi
+  if ! due && [ "$mode" != --force ]; then
+    if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; return 0
+  fi
+  node_runtime; build
+  agent safe || die "restarting this validator now could stop the network. The upgrade will be tried again later."
+  before=$(agent height || echo 0); prev=$(readlink -f "$CUR"); pver=$VERSION; pcom=$COMMIT
+  # From here on a lost connection must not leave things half done.
+  trap '' HUP PIPE
+  say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; systemctl restart "$UNIT" || true
+  if agent health 180 "$before"; then BAD=''; save; tidy; agent collect || true; say "Done: Umbra $N_VER is running"; return 0; fi
+  say "Umbra $N_VER is not healthy here. Going back to $pver"; journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
+  point_at "$prev"; if [ "$CHANNEL" = main ]; then BAD=$N_COMMIT; else BAD=$N_VER; fi; VERSION=$pver COMMIT=$pcom; save; systemctl restart "$UNIT"
+  agent health 180 "$before" || die "the previous version isn't healthy either. Look at this server now."
+  die "the upgrade to $N_VER was undone; $pver is running again"
+}
+# Every minute: statistics, then the one-time jobs that wait for coins to arrive.
+tend() {
+  need_root; load; [ -n "$VERSION" ] || return 0
+  exec 9>/run/umbra-fleet.lock; flock -n 9 || return 0
+  agent collect || return 0
+  local todo; todo=$(agent todo "$STAKING" "$STAKE" "$STAKE_DONE" "$WEBHOST" "$REGISTERED" || true)
+  case "$todo" in
+    stake) if wallet stake "$STAKE" > "$STATE/last-stake" 2>&1; then STAKE_DONE=$(date -u +%FT%TZ); save; echo "Staked $STAKE UMB"; else echo "Staking failed: $(tail -1 "$STATE/last-stake")"; fi;;
+    staked) STAKE_DONE=before; save;;
+    registered) REGISTERED=before; save;;
+    register) if register > "$STATE/last-register" 2>&1; then echo "Registered as a webhost"; else echo "Registration failed: $(tail -1 "$STATE/last-register")"; fi;;
+  esac
+}
+register() { local at; at=$(endpoint) || return 1; wallet register-webhost "$at" --vpn-port "$VPNPORT" || return 1; REGISTERED=$(date -u +%FT%TZ); save; }
+money() { [[ "${1:-}" =~ ^[0-9]+(\.[0-9]{1,6})?$ ]] || die "give an amount in UMB"; }
+halt_ok() { if [ "${1:-}" != --force ]; then agent safe || die "stopping this validator now could stop the network"; fi; }
+
+# Sourced by the tests; otherwise run the command.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+cmd=${1:-help}; [ $# -eq 0 ] || shift
+case "$cmd" in
+  deploy) deploy "$@";;
+  upgrade) upgrade "$@";;
+  auto) load; if [ "$AUTO" = yes ]; then upgrade; fi;;
+  tend) tend;;
+  status) agent status;;
+  logs) need_root; journalctl -u "$UNIT" -n "${1:-100}" --no-pager -o short-iso;;
+  restart) need_root; lock; load; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
+  stop) need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
+  start) need_root; lock; load; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
+  stake) need_root; lock; load; money "${1:-}"; wallet stake "$1"; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
+  unstake) need_root; lock; load; money "${1:-}"; wallet unstake "$1"; STAKE_DONE=unstaked; save; agent collect || true;;
+  unjail) need_root; lock; load; wallet unjail; agent collect || true;;
+  register-webhost) need_root; lock; load; [ "$WEBHOST" = yes ] || die "this server isn't deployed as a webhost"; register || die "the webhost could not be registered"; agent collect || true;;
+  wallet-export) need_root; load; "$NODE" -e 'const f=require("fs"),[k,p]=process.argv.slice(1);const ks=JSON.parse(f.readFileSync(k));console.log("FLEETKEY "+JSON.stringify({address:ks.address,keystore:ks,passphrase:f.readFileSync(p,"utf8").replace(/\r?\n$/,"")}))' "$DATA/founder.keystore.json" "$ETC/passphrase";;
+  wallet-import)
+    need_root; lock; IFS= read -r line; [ ! -e "$DATA/founder.keystore.json" ] || die "this server already has a wallet"; [ -z "$(foreign)" ] || die "an Umbra node already runs here"
+    packages; node_runtime; mkdir -p "$DATA" "$ETC"; chmod 700 "$DATA"
+    printf '%s' "$line" | "$NODE" -e 'const f=require("fs");const d=JSON.parse(f.readFileSync(0,"utf8"));if(!d.keystore||!d.keystore.address||!d.passphrase)throw new Error("not a wallet");f.writeFileSync(process.argv[2],d.passphrase+"\n",{mode:0o600});f.writeFileSync(process.argv[1],JSON.stringify(d.keystore,null,2),{mode:0o600,flag:"wx"});console.log("Wallet "+d.keystore.address+" is in place. Deploy this server next.")' "$DATA/founder.keystore.json" "$ETC/passphrase";;
+  signing) agent signing "${1:-}";;
+  remove)
+    need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT" 2>/dev/null || true; systemctl disable -q --now umbra-fleet-tend.timer umbra-fleet-upgrade.timer 2>/dev/null || true
+    rm -f /etc/systemd/system/umbra-fleet-tend.service /etc/systemd/system/umbra-fleet-tend.timer /etc/systemd/system/umbra-fleet-upgrade.service /etc/systemd/system/umbra-fleet-upgrade.timer /etc/systemd/system/umbra-node.service /etc/umbra/fleet.conf
+    systemctl daemon-reload; rm -rf /opt/umbra-fleet; say "Removed. The wallet and chain are still in $DATA, its passphrase in $ETC/passphrase.";;
+  *) sed -n '2,21s/^# \{0,1\}//p' "$0";;
+esac

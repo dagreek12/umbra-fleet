@@ -1,57 +1,81 @@
-# Fleet SSH
+# Umbra Fleet
 
-A desktop app for running commands, scripts and file transfers on many servers at once.
-
-It drives the OpenSSH client already on your computer, so your `~/.ssh/config`, agent, security keys and known hosts all keep working, and every client option is available. There are no runtime npm dependencies.
+A desktop app that deploys, upgrades and watches [Umbra](https://github.com/dagreek12/Umbra) nodes on your servers over SSH. It is a fork of [Fleet SSH](https://github.com/dagreek12/fleet-ssh), so everything that does is here too: batch commands, uploads, tunnels, keys, schedules and runbooks.
 
 ## Start
 
-You need Node.js 22 or later and OpenSSH 8.4 or later (`ssh -V`). rsync is optional.
+Needs Node.js 22 or later and OpenSSH 8.4 or later on your computer.
 
 ```
 npm install
 npm start
 ```
 
-If Electron says its files are missing, run `npx install-electron` once. Build installers with `npm run dist`, on the system you are building for. Run the tests with `npm test` (macOS or Linux).
+If Electron's download fails, run `npx install-electron --no`, then `npm start`. If Ubuntu complains about the SUID sandbox helper: `sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox`.
 
-## What it does
+Servers need Debian or Ubuntu with systemd, 3 GB of free disk, and a sign-in as root or a user with sudo.
 
-- **Servers**: saved with groups, tags, notes, jump servers, key files, encrypted passwords and per-server values. Add ranges such as `web[01-20].example.com`, or import an SSH config, CSV, Ansible INI inventory or JSON. Save selections for reuse.
-- **Run**: commands or scripts in Bash, sh, Zsh, Python, Perl, Node, Ruby, PHP, PowerShell or raw. sudo, variables, working folder, input, terminal allocation.
-- **Rollout**: parallel limit, batches, pauses, staggered starts, trial servers, order, failure limit, time limit, retries, pause, cancel.
-- **Results**: live output, filter and search, group matching output, show differences from the most common output, rerun failures, export to text, CSV, JSON or one file per server, history.
-- **Upload files**: drop in files and folders, send them to every selected server. Compares first and sends only what differs, shows progress, checks each file before it replaces anything, and can keep dated copies, set permissions and owner, fill in placeholders, run a command afterwards and undo everything if that fails. "Compare only" changes nothing.
-- **Other transfers**: download with scp or rsync, or upload with them for Windows servers and network devices.
-- **Live session**: type into a shell on every server at once.
-- **Status**: uptime, load, memory, disks, failed services and pending restarts for every server, with automatic rechecks while the page is open.
-- **Runbooks**: several saved jobs in order. On failure, stop, leave out the failed servers, or carry on.
-- **Backup**: one encrypted file with servers, passwords, jobs and settings.
-- **Also**: ready-made commands, saved jobs, schedules, tunnels with reconnect, key creation and installation, agent, host key checks.
-- **SSH options**: all 101 client settings, for all servers, a group, one server or one run. Newer ones can be added by name.
+## First deployment
 
-## Placeholders
+1. **Keys**: create an SSH key if you have none. The `umbra` user signs in with it.
+2. **Servers**: add your servers, or copy them from Fleet SSH.
+3. **Deploy**: tick the servers, and for each one turn **Staking** and **Webhost** on or off. A webhost should have its own domain already pointing at the server.
+4. **Nodes**: select the new nodes and choose **Back up keys**. Do this before sending coins.
+5. Send each staking node its coins at the address shown. It stakes once by itself, and webhosts then register by themselves.
 
-`{{name}}`, `{{host}}`, `{{user}}`, `{{port}}`, `{{group}}`, `{{index}}`, `{{date}}`, `{{time}}`, and any value saved on a server or group. `{{name|q}}` adds shell quotes. Unknown placeholders are sent as written, so Docker and Go templates still work.
+## What a deployment does
 
-## Security
+- Creates the user `umbra` with full, passwordless sudo. It has no password and signs in with your SSH key only.
+- Installs Node.js 24 of its own in `/opt/umbra-fleet`, checked against nodejs.org's checksums.
+- Downloads Umbra from GitHub, builds it with the repository's `scripts/build.sh`, and runs its self-test as a user without privileges.
+- Checks the genesis against mainnet's published hash, and creates a wallet if there is none.
+- For a webhost with a domain, runs Umbra's own Apache and certificate script.
+- Starts the node as a systemd service. A plain validator runs as `umbra-node`, which has no rights outside its data folder. A webhost runs as root, because WireGuard and NAT need it.
 
-- Passwords are encrypted through Electron's `safeStorage`. Where Linux has no keyring, they are kept only until you quit. They are never placed in command lines, exports or history.
-- Passwords that aren't saved are asked for when a run starts, used once and forgotten.
-- A password is given only to the server it is saved for, not to jump hosts in between.
-- While ssh runs, its password is in that process's environment, which other programs running as you could read. Keys are the safer choice.
-- Unknown host keys are accepted on first connection and changed keys are refused (`accept-new`). Set `StrictHostKeyChecking` to `yes` in SSH options to require keys you have checked first.
-- Commands and their output are saved unencrypted in history. Don't put secrets in commands, or turn off saved output in Settings.
+## The same thing without the app
+
+Copy `src/server/agent.js` to `/opt/umbra-fleet/` and `src/server/umbra-fleet.sh` to `/usr/local/sbin/umbra-fleet`, then:
+
+```
+sudo umbra-fleet deploy --staking --stake 2000 --webhost --domain www.example.com --email you@example.com --auto-upgrade
+```
+
+`umbra-fleet help` lists every flag and command.
+
+## Upgrades
+
+**Upgrade** does one node at a time. With automatic upgrades on, each server looks every six hours, at its own time.
+
+1. The newest version is the latest GitHub release. While the repository has no release, it is the version number in `app/package.json` on `main`. Versions never go backwards.
+2. It is built and self-tested beside the running one.
+3. A validator restarts only if more than two thirds of the stake is signing without it.
+4. If the node isn't healthy within three minutes, the old version is put back and the bad one is skipped.
+
+Automatic upgrades run code from the repository as root on every node that has them on. Protect that GitHub account with two-factor sign-in.
+
+## Where the numbers come from
+
+| Number | Source |
+|---|---|
+| Blocks mined, stake, balance, jail | The chain, through the node's own local API |
+| Block rewards | Blocks mined times the proposer's share of the reward. Fees are extra and not counted |
+| Traffic served | Bytes through the webhost's WireGuard interface, added up every minute |
+| Earned from traffic | The payout lines the node writes |
+| Figures per day | Counted from the day Umbra Fleet was installed on the node |
+
+## Safety
+
+- One validator key must never run in two places: signing twice costs 5% of the stake. Taking over a node moves its data folder instead of copying it, and **Move a key to a new server** refuses while the key is still signing.
+- Stopping, restarting and upgrading are refused when they could halt the network.
+- Key backups are encrypted with your passphrase (scrypt and AES-256-GCM) and never written to history.
+- Amounts are always confirmed before staking or unstaking. Automatic staking happens once per deployment setting, so coins you unstake are not staked again.
 
 ## Limits
 
-- Checked upload needs `sh`, `tar` and one of `sha256sum`, `shasum` or `openssl` on the server. Without a checksum tool files are still uploaded, but not checked. It needs free space for the new files next to the destination while it works.
-- Links inside uploaded folders are sent as the files they point to; links to folders are skipped.
-- Schedules run only while the app is open or in the tray.
-- Cancelling closes the connection. A remote command may carry on unless "Allocate a terminal" is on.
-- Full-screen programs need the Terminal button on the Servers page. Saved passwords aren't passed to it.
-- sudo with a password needs sudo's usual credential caching (`timestamp_timeout` above 0).
+- One node per server.
+- Payouts and traffic from before Umbra Fleet was installed are not counted, unless the node's log still has the payouts.
+- Alerts need the app open or in the tray.
 
-## Layout
+## Development
 
-`src/core` is the engine (no Electron), `src/ui` the window, `src/main.js` the Electron shell. The tests use a stand-in for `ssh` in `test/fakebin`.
+`src/server` runs on the nodes, `src/core` is the engine, `src/ui` the window. `npm test` runs the tests (macOS or Linux).

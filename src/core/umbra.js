@@ -1,0 +1,67 @@
+'use strict';
+// Umbra nodes: what to run on a server for each action, and what its answers mean.
+const fs = require('fs'); const path = require('path'); const zlib = require('zlib'); const { createHash } = require('crypto');
+const { q } = require('./args');
+const DIR = path.join(__dirname, '..', 'server');
+const COMMON = { repo: 'dagreek12/Umbra', channel: 'auto', auto: false, region: '', cover: 'off', email: '', extra: '', switchUser: true, adminKey: '', watch: true };
+const NODE = { webhost: false, domain: '', staking: false, stake: '2000', region: '' };
+const ACTIONS = { deploy: 'Deploy', upgrade: 'Upgrade', restart: 'Restart', start: 'Start', stop: 'Stop', stake: 'Stake', unstake: 'Unstake', unjail: 'Rejoin after jail', 'register-webhost': 'Register webhost', logs: 'Log', remove: 'Remove' };
+let packed = null;
+// The server tools travel inside the command, so a server needs nothing beforehand.
+function tools() {
+  if (packed) return packed; const b = (f) => zlib.gzipSync(fs.readFileSync(path.join(DIR, f)), { level: 9 }).toString('base64'); const sh = b('umbra-fleet.sh'); const js = b('agent.js'); const id = createHash('sha256').update(sh + js).digest('hex').slice(0, 16);
+  packed = `set -e
+if [ "$(cat /opt/umbra-fleet/.tools 2>/dev/null)" != ${id} ] || [ ! -x /usr/local/sbin/umbra-fleet ]; then
+mkdir -p /opt/umbra-fleet /usr/local/sbin
+echo ${js} | base64 -d | gzip -d > /opt/umbra-fleet/agent.js.new
+echo ${sh} | base64 -d | gzip -d > /usr/local/sbin/umbra-fleet.new
+chmod 755 /usr/local/sbin/umbra-fleet.new
+mv -f /opt/umbra-fleet/agent.js.new /opt/umbra-fleet/agent.js
+mv -f /usr/local/sbin/umbra-fleet.new /usr/local/sbin/umbra-fleet
+echo ${id} > /opt/umbra-fleet/.tools
+fi
+`; return packed;
+}
+const STATUS = `if [ -x /usr/local/sbin/umbra-fleet ] && [ -x /opt/umbra-fleet/node/bin/node ]; then /usr/local/sbin/umbra-fleet status; else echo "FLEETSTATUS {\\"installed\\":false,\\"other\\":$(pgrep -fc 'scripts/node\\.js .*--genesis' || true)}"; fi`;
+const amount = (v) => { if (!/^\d+(\.\d{1,6})?$/.test(String(v ?? '').trim()) || !(+v > 0)) throw new Error('Enter an amount in UMB'); return String(v).trim(); };
+// The exact umbra-fleet arguments for one server.
+function argv(job, host) {
+  const a = job.action;
+  if (a === 'deploy') {
+    const c = { ...COMMON, ...job.common }; const n = { ...NODE, ...job.nodes?.[host.id] }; const out = ['deploy', n.webhost ? '--webhost' : '--no-webhost', n.staking ? '--staking' : '--no-staking', c.auto ? '--auto-upgrade' : '--no-auto-upgrade', '--channel', c.channel, '--repo', c.repo.trim(), '--slot', String(n.slot || 0), '--cover', c.cover];
+    if (n.staking) out.push('--stake', amount(n.stake));
+    const domain = n.webhost ? String(n.domain || '').trim().toLowerCase() : ''; out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
+    const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
+    if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.lab) out.push(...job.lab);
+    return out;
+  }
+  if (a === 'stake' || a === 'unstake') return [a, amount(job.amount)];
+  if (a === 'status') return ['status'];
+  if (a === 'logs') return ['logs', '200'];
+  if (!ACTIONS[a] && a !== 'wallet-export' && a !== 'wallet-import' && a !== 'signing') throw new Error('Unknown action');
+  return [a, ...(a === 'signing' ? [job.address] : []), ...(job.force ? ['--force'] : [])];
+}
+const command = (job, host) => (job.action === 'status' ? STATUS : `${tools()}exec /usr/local/sbin/umbra-fleet ${argv(job, host).map(q).join(' ')}`);
+function parseStatus(text) { const l = text.split('\n').find((x) => x.startsWith('FLEETSTATUS ')); if (!l) return null; try { return JSON.parse(l.slice(12)); } catch { return null; } }
+
+// Everything that needs a person, worst first: [level, text]. Level 2 is urgent.
+function problems(s, all = [], opt = {}) {
+  const out = []; const now = Date.now(); if (!s || !s.installed) return s?.other ? [[1, 'A node runs here that Umbra Fleet didn’t install']] : out; const c = s.conf || {};
+  if (s.unreachable) out.push([2, `Can't be reached: ${s.unreachable}`]);
+  if (s.address && all.filter((x) => x.address === s.address && x.service?.active && !x.unreachable).length > 1) out.push([2, 'Another server runs the same validator key. Stop one now: signing twice costs 5% of the stake']);
+  if (!s.service?.active) out.push([2, 'The node is not running']); else if (!s.answering) out.push([2, 'The node runs but doesn’t answer']); else {
+    if (!s.genesisOk) out.push([2, 'It is on a different network']);
+    if (!s.peers) out.push([2, 'Connected to no other node']); else if (s.now - s.tipTime > 120000) out.push([2, 'No new block for over 2 minutes']);
+    const top = Math.max(0, ...all.filter((x) => x.answering && x.chainId === s.chainId && !x.unreachable).map((x) => x.height - Math.max(0, ((x.now || now) - (s.now || now)) / 4000))); if (top - s.height > 30) out.push([1, `${Math.round(top - s.height)} blocks behind`]);
+  }
+  const ch = s.chain || {};
+  if (ch.jailedUntil != null) out.push([2, s.height >= ch.jailedUntil ? 'Jailed. It can rejoin now' : `Jailed until block ${ch.jailedUntil.toLocaleString()}`]); else if (ch.validator?.missedThisWindow > 25) out.push([1, `Missed ${ch.validator.missedThisWindow} blocks in this window of 100`]);
+  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= +c.STAKE + 0.01 ? 'Funded. Staking starts within a minute or two' : `Waiting for ${(+c.STAKE + 0.01 - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
+  if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push([1, (ch.staked || 0) < s.webhostMin ? `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now` : 'Not registered as a webhost yet']);
+  if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer']); else if (!s.site.valid) out.push([1, s.site.problem]); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`]); }
+  if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon']);
+  if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`]); else if (s.upgradeFailed) out.push([1, 'The last automatic upgrade did not finish']);
+  if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up']);
+  return out.sort((a, b) => b[0] - a[0]);
+}
+module.exports = { COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };

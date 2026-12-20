@@ -151,9 +151,10 @@ function remoteCommand(job, text, env, cwd, hasSudoPassword) {
   const body = it === 'sh' || it === 'bash' || it === 'zsh' || it === 'bash-login' ? `${bin} ${flag} ${q(setup + text)}` : `sh -c ${q(`${setup}exec ${bin} ${flag} ${q(text)}`)}`;
   if (!sudo) return { cmd: body };
   const as = job.sudo.user ? `-u ${q(job.sudo.user)} ` : '';
-  if (!hasSudoPassword) return { cmd: `sudo -n ${as}-- ${body}` };
+  const root = job.sudo.unlessRoot && !job.sudo.user; const direct = root ? `if [ "$(id -u)" = 0 ]; then exec ${body}; fi; ` : '';
+  if (!hasSudoPassword) return { cmd: root ? `sh -c ${q(`${direct}exec sudo -n -- ${body}`)}` : `sudo -n ${as}-- ${body}` };
   // Say when ready, read the password with echo off, authenticate, then run.
-  const wrap = `stty -echo 2>/dev/null; printf '\\002fleet-ready\\002'; IFS= read -r p; stty echo 2>/dev/null; printf '%s\\n' "$p" | sudo -S -p '' -v || exit 1; unset p; sudo -n ${as}-- ${body}`;
+  const wrap = `stty -echo 2>/dev/null; printf '\\002fleet-ready\\002'; IFS= read -r p; stty echo 2>/dev/null; ${direct}printf '%s\\n' "$p" | sudo -S -p '' -v || exit 1; unset p; sudo -n ${as}-- ${body}`;
   return { cmd: `sh -c ${q(wrap)}`, ready: true };
 }
 
@@ -226,14 +227,14 @@ function build(db, host, job, ctx, index = 0) {
   const rc = remoteCommand(job, text, env, r(job.cwd || '').trim(), !!sudoPw);
   if (Buffer.byteLength(rc.cmd) > (WIN ? 30000 : 120000)) throw new Error('This script is too long to send as a command. Upload it as a file, then run it.');
   if (job.tty) c.opts.RequestTTY = 'force'; else c.opts.RequestTTY = 'no';
-  return { ...ssh([], rc.cmd), sudoPassword: rc.ready ? sudoPw : '', stdin: job.stdin ? r(job.stdin) : '', keepInput: !!job.keepInput };
+  return { ...ssh([], rc.cmd), sudoPassword: rc.ready ? sudoPw : '', stdin: job.stdin ? (job.rendered ? job.stdin : r(job.stdin)) : '', keepInput: !!job.keepInput };
 }
 const printable = (spec) => [spec.file, ...spec.args].map(q).join(' ');
 
 // Which secrets a job would need that aren't saved.
 function missingSecrets(hosts, job, getSecret) {
-  const unix = !['raw', 'powershell'].includes(job.interpreter); const sudo = (job.type === 'files' || (job.type === 'command' && unix)) && job.sudo?.on;
-  return { password: hosts.filter((h) => h.auth === 'password' && !getSecret(h.id, 'password')).map((h) => h.name), sudo: sudo ? hosts.filter((h) => !getSecret(h.id, 'sudo') && !(job.sudo.useLogin && getSecret(h.id, 'password'))).map((h) => h.name) : [] };
+  const unix = !['raw', 'powershell'].includes(job.interpreter); const sudo = (job.type === 'files' || job.type === 'umbra' || (job.type === 'command' && unix)) && job.sudo?.on;
+  return { password: hosts.filter((h) => h.auth === 'password' && !getSecret(h.id, 'password')).map((h) => h.name), sudo: sudo ? hosts.filter((h) => !(job.sudo.unlessRoot && (h.user === 'root' || h.user === 'umbra')) && !getSecret(h.id, 'sudo') && !(job.sudo.useLogin && getSecret(h.id, 'password'))).map((h) => h.name) : [] };
 }
 
 module.exports = { folderName, safeName, missingSecrets, build, connect, optionArgs, askpassEnv, render, printable, checkHost, q, READY, expand, bare, WIN };

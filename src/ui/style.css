@@ -2,7 +2,7 @@
 @media (prefers-color-scheme:dark){:root{--panel:#1a2523;--surface:#24322f;--field:#17211f;--ink:#e3ebe8;--soft:#a3b5ae;--line:#43564f;--nav:#101a18;--nav-ink:#d5e0dc;--accent:#7cc0ea;--on-accent:#0c1f2b;--run:#eab454;--ok:#6fce9f;--bad:#ff9385;--pick:#28475a}}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
-body{display:grid;grid-template-columns:168px minmax(0,1fr);background:var(--panel);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",sans-serif;overflow:hidden}
+body{display:grid;grid-template-columns:176px minmax(0,1fr);background:var(--panel);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",sans-serif;overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 h1{font-size:21px;line-height:1.2;margin:0;font-weight:650}
@@ -87,3 +87,8 @@ pre.out .gone{color:#ffb3a6}pre.out .new{color:#84d8a8}
 .drop{border:1.5px dashed var(--soft);border-radius:6px;background:var(--surface);padding:12px;display:flex;flex-direction:column;gap:10px}
 .dropping .drop,.dropping .compose{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
 .items td{padding:4px 8px 4px 0}.items{max-height:300px;overflow:auto}.items input{width:100%}.items tbody tr:hover{background:none}.items td:nth-child(3){width:38%}
+#nav .rule{border-top:1px solid #ffffff2e;margin:8px 10px}#nav .alert{background:#c43b2e;color:#fff;border-radius:9px;min-width:18px;text-align:center;padding:0 5px;font-size:12px;line-height:18px}
+.wide-page{max-width:1600px}.figures{display:flex;flex-wrap:wrap;gap:6px 36px;border-block:1px solid var(--line);padding:12px 2px}.figure{display:flex;flex-direction:column}.figure strong{font-size:22px;line-height:1.2;font-variant-numeric:tabular-nums}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.node{display:flex;gap:9px;align-items:flex-start}.node .lamp{margin-top:3px}.copy,.sort{all:unset;cursor:pointer}.copy:hover,.sort:hover{text-decoration:underline}.copy:focus-visible,.sort:focus-visible{outline:2px solid var(--accent)}.sort{font-weight:600}
+td .warn{color:var(--run)}.stale td:not(:last-child){opacity:.65}.dim td:nth-child(n+2){opacity:.62}.deploy input[type=number]{width:120px}.deploy input:not([type]){width:100%;min-width:170px}.stack{display:flex;flex-direction:column;gap:7px;align-items:flex-start}td{vertical-align:top}
+.copy{white-space:nowrap}.wide-page td:last-child{min-width:150px}

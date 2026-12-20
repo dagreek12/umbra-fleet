@@ -9,7 +9,7 @@ async function seal(data, pass) {
 }
 async function open(text, pass) {
   let f; try { f = JSON.parse(text); } catch {}
-  if (f?.format !== 'fleet-ssh-backup' || f.version !== 1) throw new Error('This is not a Fleet SSH backup');
+  if (f?.format !== 'fleet-ssh-backup' || f.version !== 1) throw new Error('This is not a Umbra Fleet backup');
   const b = (k) => Buffer.from(f[k], 'base64'); const tag = b('tag'); if (tag.length !== 16) throw new Error('This backup is damaged');
   const d = createDecipheriv('aes-256-gcm', await key(pass, b('salt')), b('iv')); d.setAuthTag(tag);
   try { return JSON.parse(Buffer.concat([d.update(b('body')), d.final()]).toString('utf8')); } catch { throw new Error('The passphrase is wrong, or the backup is damaged'); }

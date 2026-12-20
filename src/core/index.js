@@ -14,11 +14,12 @@ const cron = require('./cron');
 const installAskpass = require('./askpass');
 const status = require('./status');
 const F = require('./files');
+const U = require('./umbra');
 const backup = require('./backup');
 
 const DEFAULTS = {
   hosts: [], groups: {}, options: { ConnectTimeout: '10', ServerAliveInterval: '15', ServerAliveCountMax: '3', StrictHostKeyChecking: 'accept-new' },
-  jobs: [], sets: [], schedules: [], tunnels: [], runbooks: [],
+  jobs: [], sets: [], schedules: [], tunnels: [], runbooks: [], umbra: { common: {}, nodes: {} },
   settings: { sshPath: '', rsyncPath: '', configFile: '', confirmOver: 20, historyKeep: 200, keepOutput: true, maxOutputKB: 1024, theme: 'system', closeToTray: false, notify: true },
 };
 const COLLECTIONS = ['hosts', 'jobs', 'sets', 'schedules', 'tunnels', 'runbooks'];
@@ -40,6 +41,7 @@ class Core extends EventEmitter {
     this.db.settings = { ...DEFAULTS.settings, ...this.db.settings };
     this.secrets = this.read('secrets.json', {});
     this.historyIndex = this.read('history.json', []);
+    this.umbra = this.read('umbra-status.json', {}); this.umbraAt = 0;
     this.lastTick = Math.floor(Date.now() / 60000);
     this.timer = setInterval(() => this.tick(), 5000); this.timer.unref?.();
   }
@@ -47,7 +49,7 @@ class Core extends EventEmitter {
   read(f, fallback) {
     const p = path.join(this.dir, f);
     if (!fs.existsSync(p)) return fallback;
-    try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { const copy = `${p}.damaged-${Date.now()}`; fs.copyFileSync(p, copy); if (!f.startsWith('history/')) this.notices.push(`${f} could not be read, so Fleet SSH started without it. The damaged file was kept at ${copy}`); return fallback; }
+    try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { const copy = `${p}.damaged-${Date.now()}`; fs.copyFileSync(p, copy); if (!f.startsWith('history/')) this.notices.push(`${f} could not be read, so Umbra Fleet started without it. The damaged file was kept at ${copy}`); return fallback; }
   }
   write(f, data) {
     const p = path.join(this.dir, f);
@@ -139,6 +141,7 @@ class Core extends EventEmitter {
       for (const t of this.db.tunnels) if (ids.includes(t.hostId)) throw new Error(`The tunnel "${t.name}" uses a server you are deleting. Delete the tunnel first.`);
       for (const id of ids) for (const k of ['password', 'passphrase', 'sudo']) { delete this.secrets[`${id}:${k}`]; delete this.memorySecrets[`${id}:${k}`]; }
       this.write('secrets.json', this.secrets);
+      for (const id of ids) { delete this.db.umbra.nodes[id]; delete this.umbra[id]; }
       for (const s of [...this.db.sets, ...this.db.jobs, ...this.db.runbooks]) if (s.hostIds) s.hostIds = s.hostIds.filter((x) => !ids.includes(x));
     }
     if (collection === 'jobs') for (const r of this.db.runbooks) if (r.steps.some((s) => ids.includes(s.jobId))) throw new Error(`The runbook "${r.name}" uses this job. Remove that step first.`);
@@ -222,7 +225,7 @@ class Core extends EventEmitter {
   }
   preview(job) {
     const hosts = this.resolveHosts(job); const unknown = new Set();
-    const lines = job.type === 'files' ? this.previewFiles(job, hosts) : hosts.map((h, i) => { try { const s = A.build(this.db, h, job, this.ctx(), i); return { name: h.name, line: A.printable(s) }; } catch (e) { return { name: h.name, error: e.message }; } });
+    const lines = job.type === 'umbra' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `umbra-fleet ${U.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'files' ? this.previewFiles(job, hosts) : hosts.map((h, i) => { try { const s = A.build(this.db, h, job, this.ctx(), i); return { name: h.name, line: A.printable(s) }; } catch (e) { return { name: h.name, error: e.message }; } });
     const isFiles = job.type === 'files'; const command = isFiles ? job.files?.after : job.command; const text = (isFiles ? [command, job.files?.dest, ...(job.files?.items || []).map((x) => x.dest)] : [job.command, job.cwd, job.transfer?.remote]).join('\n');
     const known = new Set(['name', 'host', 'user', 'port', 'group', 'index', 'date', 'time', ...this.db.hosts.flatMap((h) => Object.keys({ ...this.db.groups[h.group]?.vars, ...h.vars }))]);
     for (const m of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*(?:\|\s*q)?\s*\}\}/g)) if (!known.has(m[1])) unknown.add(m[1]);
@@ -263,16 +266,17 @@ class Core extends EventEmitter {
     const getSecret = (i, k) => this.getSecret(i, k) || (k === 'sudo' ? (!(job.sudo?.useLogin && this.getSecret(i, 'password')) && creds.sudo) || '' : k === 'password' && hostById.get(i)?.auth === 'password' ? creds.password || '' : '');
     const up = job.type === 'files' ? { found: F.scan(job.files.items, job.files.exclude), hash: F.hasher(), stamp: new Date().toISOString().replace(/\D/g, '').slice(0, 14) } : null;
     const id = randomUUID();
-    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (up) return this.uploadSpec(h, i, job, up, { ...this.ctx(), getSecret }, hooks); const s = A.build(this.db, h, job, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(s); await this.adjustRsync(s); return s; } });
-    run.title = meta.title || { check: 'Connection check', live: 'Live session', upload: 'Upload', download: 'Download', files: up && `${job.files.dryRun ? 'Compare' : 'Upload'} ${up.found.files.length} file${up.found.files.length === 1 ? '' : 's'}` }[job.type] || String(job.command).trim().split('\n')[0].slice(0, 80);
+    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (job.type === 'umbra') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: U.command(job, h), rendered: true, stdin: creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; }
+      if (up) return this.uploadSpec(h, i, job, up, { ...this.ctx(), getSecret }, hooks); const s = A.build(this.db, h, job, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(s); await this.adjustRsync(s); return s; } });
+    run.title = meta.title || { check: 'Connection check', live: 'Live session', upload: 'Upload', download: 'Download', umbra: U.ACTIONS[job.action] || 'Umbra', files: up && `${job.files.dryRun ? 'Compare' : 'Upload'} ${up.found.files.length} file${up.found.files.length === 1 ? '' : 's'}` }[job.type] || String(job.command).trim().split('\n')[0].slice(0, 80);
     run.source = meta.source || 'manual'; run.silent = !!meta.silent;
     this.runs.set(id, run);
     // Combine output into small batches so a noisy run doesn't flood the window.
     let buf = []; let t = null; const flush = () => { clearTimeout(t); t = null; if (buf.length) { const b = buf; buf = []; this.emit('event', 'run:output', b); } };
     run.flush = flush;
-    run.on('output', (o) => { const l = buf.at(-1); if (l && l.hostId === o.hostId && l.stream === o.stream) l.data += o.data; else buf.push({ ...o }); t ||= setTimeout(flush, 60); });
-    run.on('host', (h) => { flush(); this.emit('event', 'run:host', h); });
-    run.on('status', (s) => this.emit('event', 'run:status', s));
+    if (!meta.silent) run.on('output', (o) => { const l = buf.at(-1); if (l && l.hostId === o.hostId && l.stream === o.stream) l.data += o.data; else buf.push({ ...o }); t ||= setTimeout(flush, 60); });
+    if (!meta.silent) run.on('host', (h) => { flush(); this.emit('event', 'run:host', h); });
+    if (!meta.silent) run.on('status', (s) => this.emit('event', 'run:status', s));
     run.on('done', (s) => {
       flush();
       if (meta.silent) { this.runs.delete(id); meta.onDone?.(run, s); return; }
@@ -367,6 +371,75 @@ class Core extends EventEmitter {
     return { needs: { password: [...out.password], sudo: [...out.sudo] }, risks: [...out.risks], count: rb.hostIds.length };
   }
 
+  // ---- Umbra nodes
+  umbraState() {
+    const all = Object.values(this.umbra);
+    return { common: { ...U.COMMON, ...this.db.umbra.common }, nodes: this.db.umbra.nodes, latest: this.latest || null, at: this.umbraAt * 60000, status: Object.fromEntries(this.db.hosts.filter((h) => this.umbra[h.id]).map((h) => { const s = this.umbra[h.id]; return [h.id, { ...s, problems: U.problems(s, all, { backedUp: this.db.umbra.nodes[h.id]?.backedUp }) }]; })) };
+  }
+  tellUmbra() { this.emit('event', 'umbra', this.umbraState()); }
+  quietRun(job, meta = {}) { return new Promise((resolve, reject) => { try { this.startRun({ strategy: { concurrency: 20 }, timeout: 60, ...job }, { ...meta, silent: true, onDone: (run) => resolve([...run.results.values()].map((r) => ({ id: r.hostId, name: r.name, state: r.state, message: r.message, out: r.chunks.filter((c) => c[0] === 'out').map((c) => c[1]).join(''), err: r.chunks.filter((c) => c[0] === 'err').map((c) => c[1]).join('') }))) }); } catch (e) { reject(e); } }); }
+  async umbraRefresh(ids) {
+    const hostIds = this.db.hosts.filter((h) => (ids ? ids.includes(h.id) : this.umbra[h.id]?.installed || this.db.umbra.nodes[h.id])).map((h) => h.id); if (!ids) this.umbraAt = Math.floor(Date.now() / 60000); if (!hostIds.length) return this.umbraState();
+    const urgent = () => new Set(Object.entries(this.umbraState().status).flatMap(([id, s]) => s.problems.filter((p) => p[0] === 2).map((p) => `${id}|${p[1].replace(/\d[\d,.]*/g, '#')}`))); const before = urgent();
+    for (const r of await this.quietRun({ type: 'umbra', action: 'status', hostIds })) {
+      const s = r.state === 'ok' ? U.parseStatus(r.out) : null;
+      if (s) this.umbra[r.id] = { ...s, at: Date.now() }; else if (this.umbra[r.id]?.installed) this.umbra[r.id] = { ...this.umbra[r.id], unreachable: r.message || 'It gave no answer' }; else this.umbra[r.id] = { installed: false, failed: r.message || 'It gave no answer', at: Date.now() };
+    }
+    this.write('umbra-status.json', this.umbra); this.tellUmbra();
+    const fresh = [...urgent()].filter((p) => !before.has(p)); if (fresh.length && this.db.settings.notify) { const [id, text] = fresh[0].split('|'); this.platform.notify?.(`Umbra: ${this.db.hosts.find((h) => h.id === id)?.name}`, text + (fresh.length > 1 ? `, and ${fresh.length - 1} more` : '')); }
+    return this.umbraState();
+  }
+  umbraSave(common, nodes) {
+    this.db.umbra.common = { ...this.db.umbra.common, ...common }; const used = new Set(Object.values(this.db.umbra.nodes).map((n) => n.slot));
+    for (const [id, n] of Object.entries(nodes || {})) { if (!this.db.hosts.some((h) => h.id === id)) continue; const old = this.db.umbra.nodes[id] || {}; let slot = old.slot; if (slot === undefined) { slot = 0; while (used.has(slot)) slot++; used.add(slot); } this.db.umbra.nodes[id] = { ...old, ...n, slot }; }
+    this.saveDb(); this.tellUmbra();
+  }
+  // Every change to nodes goes through here. Running validators are done one at a time.
+  async umbraRun(action, hostIds, opt = {}, meta = {}) {
+    if (!U.ACTIONS[action]) throw new Error('Unknown action'); const job = { type: 'umbra', action, hostIds, sudo: { on: true, unlessRoot: true, useLogin: true }, timeout: action === 'deploy' || action === 'upgrade' ? 3600 : 900, okCodes: '0', amount: opt.amount, force: !!opt.force };
+    if (action === 'deploy') { const c = { ...U.COMMON, ...this.db.umbra.common }; if (c.switchUser) { const k = (await this.listKeys()).filter((x) => x.hasPrivate); const key = k.find((x) => x.path === c.keyPath) || k.find((x) => /ed25519$/.test(x.path)) || k[0]; if (!key) throw new Error('Create an SSH key on the Keys page first. The umbra user signs in with it.'); c.adminKey = key.pub; c.keyPath = key.path; } job.common = c; job.nodes = Object.fromEntries(hostIds.map((id) => [id, this.db.umbra.nodes[id]])); job.takeOver = !!opt.takeOver; if (this.lab) job.lab = this.lab; }
+    const domains = action === 'deploy' ? hostIds.map((id) => (job.nodes[id]?.webhost && job.nodes[id].domain || '').toLowerCase()).filter(Boolean) : []; if (new Set(domains).size !== domains.length) throw new Error('Two servers have the same domain. Each webhost needs its own.');
+    const live = hostIds.some((id) => this.umbra[id]?.installed); job.strategy = action === 'logs' ? { concurrency: 10 } : live ? { concurrency: 1, ...(['upgrade', 'restart', 'deploy'].includes(action) ? { stopAfter: 1 } : {}) } : { concurrency: 5 };
+    return this.startRun(job, { title: meta.title, creds: meta.creds, onDone: async (run) => { try { if (action === 'deploy' && job.common.switchUser) await this.umbraSignIn([...run.results.values()].filter((r) => r.state === 'ok').map((r) => r.hostId), job.common.keyPath); if (action !== 'logs') await this.umbraRefresh(hostIds); } catch (e) { this.emit('event', 'error', e.message); } } });
+  }
+  // Switches a saved server to the umbra user, once signing in that way has been seen to work.
+  async umbraSignIn(ids, keyPath) {
+    for (const id of ids) {
+      const h = this.db.hosts.find((x) => x.id === id); if (!h || (h.user === 'umbra' && h.keyFile === keyPath)) continue;
+      const trial = { ...h, user: 'umbra', auth: 'key', keyFile: keyPath }; const spec = A.build(this.db, trial, { type: 'command', interpreter: 'sh', command: 'sudo -n true' }, this.ctx()); const r = await runProcess(spec, { timeout: 30, onData() {} }).promise;
+      if (r.code === 0) Object.assign(h, trial); else this.emit('event', 'error', `${h.name} was deployed, but signing in as umbra did not work, so its saved sign-in was left alone`);
+    }
+    this.saveDb();
+  }
+  async umbraLatest() {
+    const repo = { ...U.COMMON, ...this.db.umbra.common }.repo; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Write the repository as owner/name');
+    const get = (u) => (this.platform.fetch || fetch)(u, { headers: { 'user-agent': 'umbra-fleet' }, signal: AbortSignal.timeout(15000) }); const r = await get(`https://api.github.com/repos/${repo}/releases/latest`);
+    if (r.status === 200) { const d = await r.json(); this.latest = { version: String(d.tag_name).replace(/^v/, ''), release: true, at: Date.parse(d.published_at) || null }; }
+    else if (r.status === 404) { const p = await get(`https://raw.githubusercontent.com/${repo}/main/app/package.json`); if (p.status !== 200) throw new Error(`${repo} could not be read on GitHub`); this.latest = { version: (await p.json()).version, release: false }; }
+    else throw new Error(`GitHub did not answer (HTTP ${r.status})`);
+    this.tellUmbra(); return this.latest;
+  }
+  async umbraBackup(ids, pass, creds) {
+    if (String(pass || '').length < 8) throw new Error('Use at least 8 characters'); const res = await this.quietRun({ type: 'umbra', action: 'wallet-export', hostIds: ids, sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); const keys = []; const bad = [];
+    for (const r of res) { const l = r.out.split('\n').find((x) => x.startsWith('FLEETKEY ')); try { keys.push({ ...JSON.parse(l.slice(9)), server: r.name, hostId: r.id }); } catch { bad.push(`${r.name}: ${r.err.trim().split('\n').at(-1) || r.message || 'no wallet found'}`); } }
+    if (!keys.length) throw new Error(bad[0] || 'No keys were found'); const file = await this.platform.saveFile(`umbra-keys-${new Date().toISOString().slice(0, 10)}.umbrakeys`, await backup.seal({ umbraKeys: keys }, pass)); if (!file) return null;
+    for (const k of keys) (this.db.umbra.nodes[k.hostId] ||= {}).backedUp = k.address; this.saveDb(); this.tellUmbra(); return { file, saved: keys.length, bad };
+  }
+  async umbraOpenKeys(text, pass) { const d = await backup.open(text, pass); if (!Array.isArray(d.umbraKeys)) throw new Error('This backup holds no Umbra keys'); this.openKeys = d.umbraKeys; return d.umbraKeys.map((k) => ({ address: k.address, server: k.server })); }
+  // Puts a backed-up key on a new server, after making sure it isn't signing anywhere.
+  async umbraInstallKey(address, hostId, sure, creds) {
+    const k = this.openKeys?.find((x) => x.address === address); if (!k) throw new Error('Open the key backup again'); await this.umbraRefresh(Object.keys(this.umbra).filter((id) => this.umbra[id].installed));
+    const user = Object.entries(this.umbra).find(([id, s]) => id !== hostId && s.address === address && (s.service?.active || s.unreachable)); if (user) throw new Error(`${this.db.hosts.find((h) => h.id === user[0])?.name} ${user[1].unreachable ? 'had this key and can’t be reached to check it has stopped' : 'is running with this key'}. Stop it there first: two copies signing lose 5% of the stake.`);
+    const witness = Object.entries(this.umbra).find(([, s]) => s.answering && !s.unreachable && s.address !== address)?.[0]; let known = false;
+    if (witness) { const [r] = await this.quietRun({ type: 'umbra', action: 'signing', address, hostIds: [witness], sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); if (/FLEETSIGNING yes/.test(r.out)) throw new Error('This key signed a block in the last minute or two, so it is running somewhere. Stop it there first: two copies signing lose 5% of the stake.'); known = /FLEETSIGNING no/.test(r.out); }
+    if (!known && !sure) return { unsure: true };
+    const [r] = await this.quietRun({ type: 'umbra', action: 'wallet-import', hostIds: [hostId], timeout: 600, sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds: { ...creds, stdin: JSON.stringify({ keystore: k.keystore, passphrase: k.passphrase }) } }); if (r.state !== 'ok') throw new Error(r.err.trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message); (this.db.umbra.nodes[hostId] ||= {}).backedUp = address; this.saveDb(); return { done: true };
+  }
+  importFleetSsh() {
+    const f = ['Fleet SSH', 'fleet-ssh'].map((n) => path.join(path.dirname(this.dir), n, 'data.json')).find((x) => fs.existsSync(x)); if (!f) throw new Error('Fleet SSH has no saved servers on this computer'); const d = JSON.parse(fs.readFileSync(f, 'utf8')); const name = new Map(d.hosts.map((h) => [h.id, h.name]));
+    return this.importHosts(d.hosts.map((h) => ({ ...h, jumpName: name.get(h.jumpId), options: clean(h.options, { allowLocal: false }) })));
+  }
+
   // ---- encrypted backup of everything except history
   async exportBackup(pass) {
     if (String(pass || '').length < 8) throw new Error('Use at least 8 characters');
@@ -374,7 +447,7 @@ class Core extends EventEmitter {
     return this.platform.saveFile(`fleet-ssh-${new Date().toISOString().slice(0, 10)}.fleetbackup`, await backup.seal({ db: this.db, secrets }, pass));
   }
   async restoreBackup(text, pass) {
-    const d = await backup.open(text, pass); const db = { ...structuredClone(DEFAULTS), ...d.db }; db.settings = { ...DEFAULTS.settings, ...d.db.settings };
+    const d = await backup.open(text, pass); if (!d.db) throw new Error('This file holds Umbra keys, not a full backup. Open it on the Deploy page.'); const db = { ...structuredClone(DEFAULTS), ...d.db }; db.settings = { ...DEFAULTS.settings, ...d.db.settings };
     if (this.runs.size) throw new Error('Wait for current runs to finish first');
     for (const c of COLLECTIONS) if (!Array.isArray(db[c]) || db[c].some((x) => !ID.test(x.id))) throw new Error('This backup is damaged');
     db.hosts.forEach((h) => this.normalizeHost(h)); db.options = clean(db.options);
@@ -395,6 +468,7 @@ class Core extends EventEmitter {
       try { if (s.enabled && cron.matches(cron.parse(s.cron), d)) this.runSchedule(s); } catch (e) { this.emit('event', 'error', `Schedule "${s.name}" did not run: ${e.message}`); }
     }
     this.emit('event', 'data', this.getState());
+    if (this.db.umbra.common.watch !== false && minute - this.umbraAt >= 5) this.umbraRefresh().catch(() => {});
   }
   runSchedule(s) {
     if ([...this.runs.values()].some((r) => r.source === s.id)) { this.emit('event', 'error', `Schedule "${s.name}" was skipped because its last run is still going`); return; }
@@ -519,5 +593,5 @@ class Core extends EventEmitter {
   shutdown() { clearInterval(this.timer); for (const id of this.tunnels.keys()) this.stopTunnel(id); for (const r of this.runs.values()) r.cancel(); }
 }
 // The only methods the window may call.
-const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
+const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
 module.exports = { Core, API, RISKY };

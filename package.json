@@ -1,15 +1,15 @@
 {
-  "name": "fleet-ssh",
-  "productName": "Fleet SSH",
-  "version": "1.2.0",
-  "description": "Run commands, scripts and file transfers on many servers at once over SSH",
-  "author": "Fleet SSH",
+  "name": "umbra-fleet",
+  "productName": "Umbra Fleet",
+  "version": "2.0.0",
+  "description": "Deploy, upgrade and watch Umbra nodes over SSH",
+  "author": "Umbra Fleet",
   "license": "MIT",
   "private": true,
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/core.test.js test/regress.test.js test/files.test.js",
+    "test": "node --test test/core.test.js test/regress.test.js test/files.test.js test/umbra.test.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder"
   },
@@ -19,9 +19,9 @@
     "electron-builder": "^26.15.0"
   },
   "build": {
-    "appId": "local.fleet-ssh",
+    "appId": "net.umbraproject.fleet",
     "files": ["src/**/*", "package.json"],
-    "linux": { "target": ["AppImage", "deb"], "category": "Network", "maintainer": "fleet-ssh@localhost" },
+    "linux": { "target": ["AppImage", "deb"], "category": "Network", "maintainer": "umbra-fleet@localhost" },
     "mac": { "target": ["dmg"], "category": "public.app-category.developer-tools" },
     "win": { "target": ["nsis"] }
   }
