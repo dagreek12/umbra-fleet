@@ -45,7 +45,7 @@ save() { mkdir -p "$ETC"; local k; { echo "# written by umbra-fleet"; for k in $
 run_user() { if [ "$WEBHOST" = yes ]; then echo root; else echo "$SVC"; fi; }
 # Runs a command as the user the node runs as.
 as_node() { local u; u=$(run_user); if [ "$u" = root ]; then env HOME="$DATA" "$@"; else runuser -u "$u" -- env HOME="$DATA" "$@"; fi; }
-agent() { "$NODE" "$BASE/agent.js" "$@"; }
+agent() { [ -x "$NODE" ] && [ -f "$BASE/agent.js" ] || die "Umbra Fleet's own files are missing from $BASE. Deploy this server again to put them back."; "$NODE" "$BASE/agent.js" "$@"; }
 wallet() { (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$ETC/network.json" --passphrase-file "$ETC/passphrase" --json); }
 
 # ---- pieces of a deployment
@@ -394,7 +394,15 @@ stake_tx() { # stake|unstake AMOUNT
   done
   echo "error: the stake did not change. Try again in a minute." >&2; return 1
 }
-halt_ok() { if [ "${1:-}" != --force ]; then agent safe || die "stopping this validator now could stop the network"; fi; }
+halt_ok() {
+  [ "${1:-}" != --force ] || return 0
+  if [ ! -x "$NODE" ]; then
+    # Without Node.js the node can't have been started; a copy started before it went missing can't be checked.
+    if systemctl is-active -q "$UNIT" 2>/dev/null; then die "Node.js is missing from $BASE/node, so Umbra Fleet can't check whether stopping this validator is safe. Deploy this server again to put Node.js back."; fi
+    return 0
+  fi
+  agent safe || die "stopping this validator now could stop the network"
+}
 
 # Sourced by the tests; otherwise run the command.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
