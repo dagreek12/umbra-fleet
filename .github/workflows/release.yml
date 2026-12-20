@@ -41,7 +41,7 @@ jobs:
             macOS) "./dist/mac-arm64/Umbra Fleet.app/Contents/MacOS/Umbra Fleet" > app.log 2>&1 || true ;;
           esac
           cat check/result.json || true; echo
-          node -e 'const r=JSON.parse(require("fs").readFileSync("check/result.json"));if(!r.ok)process.exit(1);console.log("::notice title=started::"+JSON.stringify(r))' || { echo "::error title=start::$(cat check/result.json app.log 2>/dev/null | tail -12 | tr '\n' ' ')"; exit 1; }
+          node -e 'const r=JSON.parse(require("fs").readFileSync("check/result.json"));if(!r.ok)process.exit(1);console.log("::notice title=started::"+JSON.stringify(r))' || { echo "::error title=start::$(node -p 'JSON.stringify(require("./check/result.json").bad)' 2>/dev/null || tail -12 app.log | tr '\n' ' ')"; exit 1; }
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
