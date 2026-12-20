@@ -120,3 +120,4 @@ dialog.quick{margin-top:12vh;width:min(600px,94vw);border-radius:16px;overflow:h
 #nav nav.row{flex-wrap:nowrap;gap:0}.patch footer{grid-area:1/2}.hero svg{max-height:310px}
 @media (max-width:1180px){.patch footer{grid-area:auto/1/auto/-1}}
 @media (max-width:1060px){#nav .brand{font-size:0;gap:0}#nav{padding:0 10px}#nav .tab{padding:0 8px}#nav .sep{margin:0 3px}.hero svg{max-height:260px}}
+.deploy td .row{flex-wrap:nowrap}.deploy .check{white-space:nowrap}

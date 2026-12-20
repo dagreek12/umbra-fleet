@@ -5,7 +5,8 @@
 #       --webhost | --no-webhost      offer tunnels to customers
 #       --domain D --email E          hide the webhost behind a real website on D (Apache2 + Let's Encrypt)
 #       --staking | --no-staking      stake automatically, once, when the wallet has been funded
-#       --stake N                     how much to stake (default 2000)
+#       --stake N|all                 how much to stake (default 2000); all = everything but 1 UMB kept for fees
+#       --stake-again                 with --stake all: do it now even if it was done before
 #       --auto-upgrade | --no-auto-upgrade    --slot N   (N spreads servers out: 15 minutes each)
 #       --channel auto|release|main   auto = latest release, or main's version number while there are no releases
 #       --repo OWNER/NAME  --region CC  --cover LEVEL  --port N  --seeds A,B  --extra "node flags"
@@ -14,7 +15,7 @@
 #       --take-over                   adopt a node that already runs here (moves its data folder)
 #   umbra-fleet upgrade [--check|--force]     build the newest version, switch to it, undo if it isn't healthy
 #   umbra-fleet status | logs | restart | stop | start
-#   umbra-fleet stake N | unstake N | unjail | register-webhost
+#   umbra-fleet stake N|all | unstake N | unjail | register-webhost
 #   umbra-fleet wallet-export | wallet-import (JSON on standard input) | remove
 set -Eeuo pipefail
 umask 022
@@ -291,10 +292,10 @@ tidy() { # keep this version and the newest three
 
 # ---- commands
 deploy() {
-  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no; local was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE
+  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE
   while [ $# -gt 0 ]; do
     case "$1" in
-      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;;
+      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --stake-again) again=yes;;
       --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in --domain) DOMAIN=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
@@ -306,14 +307,14 @@ deploy() {
   [[ "$CHANNEL" =~ ^(auto|release|main)$ ]] || die "--channel takes auto, release or main"
   [[ -z "$DOMAIN" || "$DOMAIN" =~ ^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$ ]] || die "\"$DOMAIN\" is not a domain name"
   [[ -z "$DOMAIN" || "$EMAIL" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]] || die "a webhost with a domain needs --email, for its certificate"
-  [[ "$STAKE" =~ ^[0-9]+(\.[0-9]{1,6})?$ ]] || die "--stake takes a number of UMB"
+  [[ "$STAKE" =~ ^(all|[0-9]+(\.[0-9]{1,6})?)$ ]] || die "--stake takes a number of UMB, or all"
   [[ "$SLOT" =~ ^[0-9]{1,4}$ ]] || die "--slot takes a number"; [[ "$PORT" =~ ^[0-9]{2,5}$ ]] || die "--port takes a port number"
   [[ "$REGION" =~ ^([A-Za-z]{2})?$ ]] || die "--region takes a two-letter country code"; [[ "$COVER" =~ ^(off|low|medium|high|spam)$ ]] || die "--cover takes off, low, medium, high or spam"
   local ok_seeds='^[A-Za-z0-9.:,/_-]*$' ok_extra='^[A-Za-z0-9 ./:,=_-]*$' ok_key='^(ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]+ [A-Za-z0-9+/=]+( [^[:cntrl:]]*)?$'
   [[ "$SEEDS" =~ $ok_seeds ]] || die "--seeds takes host:port,host:port"; [[ "$GENESIS_HASH" =~ ^[0-9a-f]{64}$ ]] || die "--genesis-hash takes 64 hex digits"
   [[ "$EXTRA" =~ $ok_extra ]] || die "--extra has characters that aren't allowed"
   [[ -z "$ADMIN_KEY" || "$ADMIN_KEY" =~ $ok_key ]] || die "--admin-key is not a public key"
-  if [ "$STAKE" != "$old_stake" ]; then STAKE_DONE=''; fi
+  if [ "$STAKE" != "$old_stake" ] || { [ "$STAKE" = all ] && [ $again = yes ]; }; then STAKE_DONE=''; fi
   if [ "$DOMAIN" != "$old_domain" ]; then REGISTERED=''; fi
   [ "$(df -Pk /opt | awk 'NR==2{print $4}')" -gt 3000000 ] || die "less than 3 GB is free on this server"
   [ "$(awk '/^MemTotal/{print $2}' /proc/meminfo)" -gt 900000 ] || note "This server has under 1 GB of memory. Umbra asks for 1 to 2 GB."
@@ -340,7 +341,7 @@ deploy() {
   fi
   timers; tidy; agent collect || true
   say "Done: Umbra $VERSION is running"; note "Wallet address: $(address)"
-  if [ "$STAKING" = yes ] && [ -z "$STAKE_DONE" ]; then note "Send $STAKE UMB plus a little for fees to that address. It is then staked by itself."; fi
+  if [ "$STAKING" = yes ] && [ -z "$STAKE_DONE" ]; then if [ "$STAKE" = all ]; then note "Whatever is in that wallet is staked by itself, except 1 UMB for fees."; else note "Send $STAKE UMB plus a little for fees to that address. It is then staked by itself."; fi; fi
   if [ "$WEBHOST" = yes ] && [ -z "$REGISTERED" ]; then note "The webhost registers itself once enough is staked."; fi
   if [ "$AUTO" = yes ]; then note "Automatic upgrades are on"; else note "Automatic upgrades are off"; fi
 }
@@ -371,7 +372,7 @@ tend() {
   agent collect || return 0
   local todo; todo=$(agent todo "$STAKING" "$STAKE" "$STAKE_DONE" "$WEBHOST" "$REGISTERED" || true)
   case "$todo" in
-    stake) if wallet stake "$STAKE" > "$STATE/last-stake" 2>&1; then STAKE_DONE=$(date -u +%FT%TZ); save; echo "Staked $STAKE UMB"; else echo "Staking failed: $(tail -1 "$STATE/last-stake")"; fi;;
+    "stake "*) if wallet stake "${todo#stake }" > "$STATE/last-stake" 2>&1; then STAKE_DONE=$(date -u +%FT%TZ); save; echo "Staked ${todo#stake } UMB"; else echo "Staking failed: $(tail -1 "$STATE/last-stake")"; fi;;
     staked) STAKE_DONE=before; save;;
     registered) REGISTERED=before; save;;
     register) if register > "$STATE/last-register" 2>&1; then echo "Registered as a webhost"; else echo "Registration failed: $(tail -1 "$STATE/last-register")"; fi;;
@@ -394,7 +395,7 @@ case "$cmd" in
   restart) need_root; lock; load; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
   stop) need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
   start) need_root; lock; load; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
-  stake) need_root; lock; load; money "${1:-}"; wallet stake "$1"; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
+  stake) need_root; lock; load; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; wallet stake "$amt"; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
   unstake) need_root; lock; load; money "${1:-}"; wallet unstake "$1"; STAKE_DONE=unstaked; save; agent collect || true;;
   unjail) need_root; lock; load; wallet unjail; agent collect || true;;
   register-webhost) need_root; lock; load; [ "$WEBHOST" = yes ] || die "this server isn't deployed as a webhost"; register || die "the webhost could not be registered"; agent collect || true;;
@@ -408,5 +409,5 @@ case "$cmd" in
     need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT" 2>/dev/null || true; systemctl disable -q --now umbra-fleet-tend.timer umbra-fleet-upgrade.timer 2>/dev/null || true
     rm -f /etc/systemd/system/umbra-fleet-tend.service /etc/systemd/system/umbra-fleet-tend.timer /etc/systemd/system/umbra-fleet-upgrade.service /etc/systemd/system/umbra-fleet-upgrade.timer /etc/systemd/system/umbra-node.service /etc/umbra/fleet.conf
     systemctl daemon-reload; rm -rf /opt/umbra-fleet; say "Removed. The wallet and chain are still in $DATA, its passphrase in $ETC/passphrase.";;
-  *) sed -n '2,21s/^# \{0,1\}//p' "$0";;
+  *) sed -n '2,22s/^# \{0,1\}//p' "$0";;
 esac

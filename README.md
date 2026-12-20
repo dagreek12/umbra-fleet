@@ -31,7 +31,7 @@ Servers need Debian or Ubuntu with systemd, 3 GB of free disk, and a sign-in as 
 2. **Servers**: add your servers, or copy them from Fleet SSH.
 3. **Deploy**: tick the servers, and for each one turn **Staking** and **Webhost** on or off. A webhost should have its own domain already pointing at the server.
 4. **Nodes**: select the new nodes and choose **Back up keys**. Do this before sending coins.
-5. Send each staking node its coins at the address shown. It stakes once by itself, and webhosts then register by themselves.
+5. Send each staking node its coins at the address shown. It stakes once by itself: a fixed amount, or with **All available** everything except 1 UMB for fees, and webhosts then register by themselves.
 
 ## What a deployment does
 

@@ -29,13 +29,13 @@ function argv(job, host) {
   const a = job.action;
   if (a === 'deploy') {
     const c = { ...COMMON, ...job.common }; const n = { ...NODE, ...job.nodes?.[host.id] }; const out = ['deploy', n.webhost ? '--webhost' : '--no-webhost', n.staking ? '--staking' : '--no-staking', c.auto ? '--auto-upgrade' : '--no-auto-upgrade', '--channel', c.channel, '--repo', c.repo.trim(), '--slot', String(n.slot || 0), '--cover', c.cover];
-    if (n.staking) out.push('--stake', amount(n.stake));
+    if (n.staking) { out.push('--stake', n.stake === 'all' ? 'all' : amount(n.stake)); if (n.stake === 'all' && job.stakeAgain) out.push('--stake-again'); }
     const domain = n.webhost ? String(n.domain || '').trim().toLowerCase() : ''; out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
     const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
     if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.lab) out.push(...job.lab);
     return out;
   }
-  if (a === 'stake' || a === 'unstake') return [a, amount(job.amount)];
+  if (a === 'stake' || a === 'unstake') return [a, a === 'stake' && job.amount === 'all' ? 'all' : amount(job.amount)];
   if (a === 'status') return ['status'];
   if (a === 'logs') return ['logs', '200'];
   if (!ACTIONS[a] && a !== 'wallet-export' && a !== 'wallet-import' && a !== 'signing') throw new Error('Unknown action');
@@ -56,7 +56,8 @@ function problems(s, all = [], opt = {}) {
   }
   const ch = s.chain || {};
   if (ch.jailedUntil != null) out.push([2, s.height >= ch.jailedUntil ? 'Jailed. It can rejoin now' : `Jailed until block ${ch.jailedUntil.toLocaleString()}`]); else if (ch.validator?.missedThisWindow > 25) out.push([1, `Missed ${ch.validator.missedThisWindow} blocks in this window of 100`]);
-  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= +c.STAKE + 0.01 ? 'Funded. Staking starts within a minute or two' : `Waiting for ${(+c.STAKE + 0.01 - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
+  const need = c.STAKE === 'all' ? (+s.minStake || 2000) + 1 : +c.STAKE + 0.01;
+  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= need ? 'Funded. Staking starts within a minute or two' : `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
   if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push([1, (ch.staked || 0) < s.webhostMin ? `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now` : 'Not registered as a webhost yet']);
   if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer']); else if (!s.site.valid) out.push([1, s.site.problem]); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`]); }
   if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon']);
