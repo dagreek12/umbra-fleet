@@ -13,7 +13,10 @@ async function umbraCheck(ids) { if (checking) return; checking = true; drawUmbr
 let drawUmbra = null;
 // Runs an action, asking first where it matters.
 async function umbraDo(action, ids, opt = {}, ask) {
-  if (!ids.length) throw new Error('Select at least one node'); if (ask && !(await confirmBox(ask[0], ask[1], ask[2], ask[3] !== false))) return;
+  if (!ids.length) throw new Error('Select at least one node');
+  // Only Deploy, Log and Remove make sense where no node has been set up yet (or its deploy stopped partway).
+  const notYet = ids.filter((id) => !S.umbra.status[id]?.installed); if (notYet.length && !['deploy', 'logs', 'remove', 'wallet-import'].includes(action)) { const n = notYet.map((id) => S.db.hosts.find((x) => x.id === id)?.name); if (await confirmBox(`${listNames(n)} ${n.length === 1 ? 'isn’t' : 'aren’t'} deployed yet`, 'Its last deploy didn’t finish, or it never had one. Deploy it first; the other actions work once it runs.', 'Go to Deploy', false)) { S.deploySel = new Set(notYet); go('deploy'); } return; }
+  if (ask && !(await confirmBox(ask[0], ask[1], ask[2], ask[3] !== false))) return;
   const job = { type: 'umbra', action, hostIds: ids, amount: opt.amount || 1, sudo: { on: true, unlessRoot: true, useLogin: true }, common: S.umbra.common, nodes: S.umbra.nodes }; const p = await call('preview', job); const bad = p.lines.filter((l) => l.error); if (bad.length) throw new Error(`${bad[0].name}: ${bad[0].error}`);
   const creds = await askSecrets(p.needs); if (!creds) return; S.starting = []; try { const r = await call('umbraRun', action, ids, opt, { creds }); S.views.set(r.runId, (S.view = resultsView(r, { onRerun: rerun }))); for (const [k, d] of S.starting) if (d.runId === r.runId) S.view[k](d); } finally { S.starting = null; }
   S.umbraRun = S.view; if (S.page === 'deploy' || UPAGES.includes(S.page)) render(); else go('nodes');

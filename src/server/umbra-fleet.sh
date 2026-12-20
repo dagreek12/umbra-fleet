@@ -419,7 +419,7 @@ deploy() {
 }
 address() { "$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).address' "$DATA/founder.keystore.json"; }
 upgrade() {
-  need_root; lock; load; [ -n "$VERSION" ] || die "Umbra Fleet hasn't deployed a node here yet"
+  need_root; lock; load; [ -n "$VERSION" ] || die "Umbra isn't deployed on this server yet, or its last deploy didn't finish. Deploy it from the Deploy page."
   local mode=${1:-} before prev pver pcom; newest
   if [ "$mode" = --check ]; then if due; then echo "Available: $T_WHAT (installed: $VERSION)"; else echo "Up to date: $VERSION"; fi; return 0; fi
   if ! due && [ "$mode" != --force ]; then
