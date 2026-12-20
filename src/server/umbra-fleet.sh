@@ -161,7 +161,7 @@ foreign() {
 # Nodes this script didn't start, when a new one is deployed instead of taking them over.
 # Their data and wallets are left where they are.
 old_nodes() { # check|stop PIDS
-  local p a=() i d api addr staked unit list=$ETC/stopped-nodes.txt
+  local p a=() i d api addr staked unit j list=$ETC/stopped-nodes.txt
   for p in $2; do
     [ -r "/proc/$p/cmdline" ] || continue
     mapfile -d '' -t a < "/proc/$p/cmdline"; d='' api=8787
@@ -170,8 +170,12 @@ old_nodes() { # check|stop PIDS
     addr=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).address' "$d/founder.keystore.json" 2>/dev/null || true)
     if [ "$1" = check ]; then
       [[ "$api" =~ ^[0-9]+$ ]] && [ -n "$addr" ] || continue
-      staked=$(curl -fsS --max-time 10 "http://127.0.0.1:$api/api/address/$addr" 2>/dev/null | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(+JSON.parse(s).staked||0)}catch{console.log(0)}})' || echo 0)
-      if awk "BEGIN{exit !($staked > 0)}"; then die "the Umbra node already running here (wallet $addr, data in $d) has $staked UMB staked. Choose \"Take over\" to keep it, or unstake it first. Nothing was changed."; fi
+      j=$(curl -fsS --max-time 10 "http://127.0.0.1:$api/api/address/$addr" 2>/dev/null || true)
+      staked=$(printf '%s' "$j" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let v;try{v=JSON.parse(s).staked}catch{}console.log(v!==undefined&&v!==null&&Number.isFinite(+v)?+v:"?")})' 2>/dev/null || echo '?')
+      [[ "$staked" =~ ^[0-9.e+-]+$ ]] || staked='?'
+      # Not knowing is treated as staked: turning off a validator by mistake gets it jailed.
+      if [ "$staked" = '?' ]; then die "an Umbra node already runs here (wallet $addr, data in $d), and whether it has coins staked can't be checked: its API doesn't answer on port $api. Choose \"Take over\" to keep it, or stop it yourself, then deploy. Nothing was changed."; fi
+      if [ "$staked" != 0 ]; then die "the Umbra node already running here (wallet $addr, data in $d) has $staked UMB staked. Choose \"Take over\" to keep it, or unstake it first. Nothing was changed."; fi
       continue
     fi
     unit=$(ps -o unit= -p "$p" 2>/dev/null | tr -d ' ' || true)
@@ -396,6 +400,8 @@ upgrade() {
     if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; return 0
   fi
   node_runtime; build
+  # A node that was stopped on purpose stays stopped: the new version is used when it is started.
+  if ! systemctl is-active -q "$UNIT"; then point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT BAD=''; save; tidy; say "Umbra $N_VER is installed. The node is stopped and stays stopped; it runs $N_VER when you start it."; return 0; fi
   agent safe || die "restarting this validator now could stop the network. The upgrade will be tried again later."
   before=$(agent height || echo 0); prev=$(readlink -f "$CUR"); pver=$VERSION; pcom=$COMMIT
   # From here on a lost connection must not leave things half done.
@@ -463,8 +469,8 @@ case "$cmd" in
   tend) tend;;
   status) agent status;;
   logs) need_root; journalctl -u "$UNIT" -n "${1:-100}" --no-pager -o short-iso;;
-  restart) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
-  stop) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
+  restart) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; systemctl enable -q "$UNIT"; systemctl restart "$UNIT"; timers; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
+  stop) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; agent collect >/dev/null 2>&1 || true; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
   start) need_root; lock; load; deployed; ready; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
   stake) need_root; lock; load; deployed; ready; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
   unstake) need_root; lock; load; deployed; ready; money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
@@ -487,10 +493,8 @@ case "$cmd" in
     if [ -e "$DATA/founder.keystore.json" ]; then
       old=$(address); [ "$old" != "$new" ] || die "this server already has that wallet"
       [ "${1:-}" = --replace ] || die "this server already has a wallet"
-      if systemctl is-active -q "$UNIT"; then
-        live=yes; agent unstaked || exit 1
-        halt_ok; systemctl stop "$UNIT"
-      fi
+      agent unstaked || exit 1
+      if systemctl is-active -q "$UNIT"; then live=yes; halt_ok; systemctl stop "$UNIT"; fi
       keep=$DATA/wallets/$old; [ ! -e "$keep" ] || mv "$keep" "$keep-$(date +%s)"; mkdir -p "$keep"; chmod 700 "$DATA/wallets" "$keep"
       [ ! -f "$ETC/passphrase" ] || install -m 600 "$ETC/passphrase" "$keep/passphrase"
       for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json; do [ ! -e "$DATA/$f" ] || mv "$DATA/$f" "$keep/$f"; done
