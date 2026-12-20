@@ -1,9 +1,10 @@
 # Builds installers for Linux, Windows and macOS, starts each finished app once to
-# prove its window works, and publishes them when a version tag is pushed.
+# prove its window works. A version tag publishes them; the installer-check branch only builds.
 name: release
 on:
   push:
     tags: ['v*']
+    branches: [installer-check]
 permissions:
   contents: read
 jobs:
@@ -23,6 +24,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - name: Version and tag agree
+        if: github.ref_type == 'tag'
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: npm install --no-audit --no-fund
       - name: Tests
@@ -53,6 +55,7 @@ jobs:
         with: { name: 'check-${{ matrix.name }}', path: check/*.png, if-no-files-found: ignore }
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

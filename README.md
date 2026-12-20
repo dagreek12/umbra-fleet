@@ -2,7 +2,17 @@
 
 A desktop app that deploys, upgrades and watches [Umbra](https://github.com/dagreek12/Umbra) nodes on your servers over SSH. It is a fork of [Fleet SSH](https://github.com/dagreek12/fleet-ssh), so everything that does is here too: batch commands, uploads, tunnels, keys, schedules and runbooks.
 
-## Start
+## Install
+
+Download the file for your system from the repository's **Releases** page.
+
+- **Ubuntu or Debian**: `sudo apt install ./umbra-fleet-*-linux-*.deb`, then open Umbra Fleet from your apps.
+- **Windows**: run the `.exe`. SmartScreen warns because it isn't signed with a paid certificate.
+- **Mac**: open the `.dmg` (`arm64` for Apple chips, `x64` for Intel). The first time, allow it under System Settings, Privacy & Security.
+
+To publish a new version, raise `version` in `package.json`, push, then push a tag of the same name, such as `v2.1.1`. GitHub builds the installers, starts each finished app to check it, and publishes the release.
+
+## Run from source
 
 Needs Node.js 22 or later and OpenSSH 8.4 or later on your computer.
 
