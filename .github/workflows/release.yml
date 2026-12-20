@@ -1,0 +1,69 @@
+# Builds installers for Linux, Windows and macOS, starts each finished app once to
+# prove its window works, and publishes them when a version tag is pushed.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux }
+          - { os: windows-latest, name: windows }
+          - { os: macos-latest, name: mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - name: Version and tag agree
+        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: npm install --no-audit --no-fund
+      - name: Tests
+        if: runner.os == 'Linux'
+        run: npm test 2>&1 | tee test.log || { echo "::error title=tests::$(grep -E '^not ok|^  error' test.log | head -8 | tr '\n' ' ')"; exit 1; }
+      - name: Build
+        run: npm run dist 2>&1 | tee build.log || { echo "::error title=build::$(tail -12 build.log | tr '\n' ' ')"; exit 1; }
+      - name: Start the finished app
+        env: { UMBRA_FLEET_CHECK: '${{ github.workspace }}/check' }
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q >/dev/null; sudo apt-get install -y -q ./dist/*.deb xvfb >/dev/null; xvfb-run -a umbra-fleet > app.log 2>&1 || true ;;
+            Windows) ./dist/win-unpacked/"Umbra Fleet.exe" > app.log 2>&1 || true ;;
+            macOS) "./dist/mac-arm64/Umbra Fleet.app/Contents/MacOS/Umbra Fleet" > app.log 2>&1 || true ;;
+          esac
+          cat check/result.json || true
+          node -e 'const r=JSON.parse(require("fs").readFileSync("check/result.json"));if(!r.ok)process.exit(1);console.log("::notice title=started::"+JSON.stringify(r))' || { echo "::error title=start::$(cat check/result.json app.log 2>/dev/null | tail -12 | tr '\n' ' ')"; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.deb
+            dist/*.exe
+            dist/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: 'check-${{ matrix.name }}', path: check/*.png, if-no-files-found: ignore }
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: all }
+      - name: Publish the release
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          mkdir out; mv all/linux/* all/windows/* all/mac/* out/
+          cd out; sha256sum * > SHA256SUMS.txt; cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "Umbra Fleet ${GITHUB_REF_NAME#v}" --notes "**Ubuntu and Debian:** the \`.deb\` file. **Windows:** the \`.exe\` installer. **Mac:** \`arm64\` for Apple chips, \`x64\` for Intel.
+
+          The Windows and Mac builds aren't signed with a paid certificate, so both systems warn the first time you open them. Check a download against \`SHA256SUMS.txt\` if you want to be sure of it."

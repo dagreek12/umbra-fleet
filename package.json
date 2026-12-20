@@ -1,9 +1,12 @@
 {
   "name": "umbra-fleet",
   "productName": "Umbra Fleet",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Deploy, upgrade and watch Umbra nodes over SSH",
-  "author": "Umbra Fleet",
+  "author": {
+    "name": "dagreek12",
+    "email": "dagreek12@users.noreply.github.com"
+  },
   "license": "MIT",
   "private": true,
   "main": "src/main.js",
@@ -11,19 +14,66 @@
     "start": "electron .",
     "test": "node --test test/core.test.js test/regress.test.js test/files.test.js test/umbra.test.js",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder"
+    "dist": "electron-builder --publish never"
   },
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "electron": "^44.0.0",
     "electron-builder": "^26.15.0"
   },
   "build": {
     "appId": "net.umbraproject.fleet",
-    "files": ["src/**/*", "package.json"],
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
     "icon": "src/ui/icon.png",
-    "linux": { "target": ["AppImage", "deb"], "category": "Network", "maintainer": "umbra-fleet@localhost" },
-    "mac": { "target": ["dmg"], "category": "public.app-category.developer-tools" },
-    "win": { "target": ["nsis"] }
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "Network",
+      "executableName": "umbra-fleet",
+      "maintainer": "dagreek12 <dagreek12@users.noreply.github.com>",
+      "synopsis": "Deploy, upgrade and watch Umbra nodes"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "artifactName": "umbra-fleet-${version}-${os}-${arch}.${ext}",
+    "deb": {
+      "recommends": [
+        "openssh-client",
+        "rsync"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "homepage": "https://github.com/dagreek12/umbra-fleet",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dagreek12/umbra-fleet.git"
   }
 }

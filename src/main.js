@@ -4,6 +4,10 @@ const fs = require('fs');
 const path = require('path');
 const { Core, API } = require('./core');
 
+// The release build starts the finished app once with this set, to prove its window works.
+const CHECK = process.env.UMBRA_FLEET_CHECK || '';
+if (CHECK) { fs.mkdirSync(CHECK, { recursive: true }); app.setPath('userData', path.join(CHECK, 'data')); }
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // Apps opened from the macOS Finder don't see Homebrew's folders.
@@ -47,6 +51,20 @@ else {
     });
     win.on('closed', () => { win = null; });
   }
+  function selfCheck() {
+    const bad = []; const done = (r) => { fs.writeFileSync(path.join(CHECK, 'result.json'), JSON.stringify({ ok: !bad.length, bad, ...r }, null, 1)); app.exit(bad.length ? 1 : 0); };
+    setTimeout(() => { bad.push('The window did not finish loading'); done(); }, 45000);
+    win.webContents.on('console-message', (e) => { if (e.level === 'error') bad.push(e.message); }); win.webContents.on('preload-error', (_e, _f, err) => bad.push(err.message)); win.webContents.on('render-process-gone', (_e, d) => { bad.push(`The window crashed: ${d.reason}`); done(); });
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      let r = {};
+      try {
+        r = await win.webContents.executeJavaScript(`(async () => { const s = await window.fleet.call('getState'); const out = { tabs: [...document.querySelectorAll('#nav .tab')].map((b) => b.firstChild.textContent), heading: document.querySelector('h1')?.textContent, logo: document.querySelector('#nav img')?.naturalWidth, state: !!s.value, node: typeof process }; for (const b of document.querySelectorAll('#nav .tab:not([aria-haspopup])')) { b.click(); await new Promise((r) => setTimeout(r, 150)); } return out; })()`);
+        if (r.tabs.length !== 7) bad.push(`Expected 7 tabs, found ${r.tabs.length}`); if (!r.logo) bad.push('The logo did not load'); if (!r.state) bad.push('The engine did not answer'); if (r.node !== 'undefined') bad.push('The window is not isolated');
+        if (require('./core/umbra').tools().length < 1000) bad.push('The server tools are missing'); fs.writeFileSync(path.join(CHECK, 'window.png'), (await win.webContents.capturePage()).toPNG());
+      } catch (err) { bad.push(err.message); }
+      done({ ...r, version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch });
+    }, 2000));
+  }
   app.on('second-instance', show);
   app.whenReady().then(() => {
     core = new Core(app.getPath('userData'), platform);
@@ -60,6 +78,7 @@ else {
     Menu.setApplicationMenu(Menu.buildFromTemplate([...(mac ? [{ role: 'appMenu' }] : []), { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
     apply(core.db.settings); create(); core.startAutoTunnels();
     app.on('activate', show);
+    if (CHECK) selfCheck();
   });
   app.on('before-quit', (e) => { if (quitting || !core) return; if (mayQuit()) quitting = true; else e.preventDefault(); });
   app.on('will-quit', () => core?.shutdown());
