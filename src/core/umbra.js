@@ -24,13 +24,15 @@ fi
 }
 const STATUS = `if [ -x /usr/local/sbin/umbra-fleet ] && [ -x /opt/umbra-fleet/node/bin/node ]; then /usr/local/sbin/umbra-fleet status; else echo "FLEETSTATUS {\\"installed\\":false,\\"other\\":$(pgrep -fc 'scripts/node\\.js .*--genesis' || true)}"; fi`;
 const amount = (v) => { if (!/^\d+(\.\d{1,6})?$/.test(String(v ?? '').trim()) || !(+v > 0)) throw new Error('Enter an amount in UMB'); return String(v).trim(); };
+// What people paste is often a web address: https://www.example.com/ is the domain www.example.com.
+const cleanDomain = (v) => String(v || '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^[^@/]*@/, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/\.$/, '');
 // The exact umbra-fleet arguments for one server.
 function argv(job, host) {
   const a = job.action;
   if (a === 'deploy') {
     const c = { ...COMMON, ...job.common }; const n = { ...NODE, ...job.nodes?.[host.id] }; const out = ['deploy', n.webhost ? '--webhost' : '--no-webhost', n.staking ? '--staking' : '--no-staking', c.auto ? '--auto-upgrade' : '--no-auto-upgrade', '--channel', c.channel, '--repo', c.repo.trim(), '--slot', String(n.slot || 0), '--cover', c.cover];
     if (n.staking) { out.push('--stake', n.stake === 'all' ? 'all' : amount(n.stake)); if (n.stake === 'all' && job.stakeAgain) out.push('--stake-again'); }
-    const domain = n.webhost ? String(n.domain || '').trim().toLowerCase() : ''; out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
+    const domain = n.webhost ? cleanDomain(n.domain) : ''; if (domain && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) throw new Error(`"${String(n.domain).trim()}" isn’t a domain name. Write it like node1.example.com`); out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
     const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
     if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.lab) out.push(...job.lab);
     return out;
@@ -65,4 +67,4 @@ function problems(s, all = [], opt = {}) {
   if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up']);
   return out.sort((a, b) => b[0] - a[0]);
 }
-module.exports = { COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };
+module.exports = { cleanDomain, COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };

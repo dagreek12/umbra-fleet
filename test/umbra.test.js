@@ -46,3 +46,4 @@ test('a refused password is not tried again, nor in the background', async (t) =
   c.db.umbra.nodes[a.id] = { slot: 0 }; await c.umbraRefresh(); assert.equal(tries(), 1, 'asked again in the background'); await c.refreshStatus(undefined, true); assert.equal(tries(), 1); assert.match(c.status[a.id].message, /refused the last sign-in/);
   c.setSecret(a.id, 'password', `secret '"$x for pw1`); assert.ok(!c.refusedNow(a.id)); await c.umbraRefresh(); assert.equal(tries(), 2); assert.ok(!c.refusedNow(a.id));
 });
+test('domains are cleaned up', () => { const j = (d) => U.argv({ action: 'deploy', common: { email: 'a@b.co' }, nodes: { a: { webhost: true, domain: d } } }, { id: 'a' }); for (const d of ['https://umbraproject.net', 'HTTPS://umbraproject.net/', 'http://umbraproject.net:443/x?y', 'umbraproject.net.']) assert.ok(j(d).join(' ').includes('--domain umbraproject.net '), d); assert.throws(() => j('not a domain'), /isn’t a domain name/); });
