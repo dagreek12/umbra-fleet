@@ -31,3 +31,18 @@ test('the user\'s own wallet file', async (t) => {
   await assert.rejects(c.umbraInstallKey(w.address, b.id, true), /n1 already holds this wallet/); c.umbraSave({}, { [a.id]: { staking: true } }); assert.equal(c.db.umbra.nodes[a.id].wallet, w.address);
   await c.umbraInstallKey(w.address, a.id, true, undefined, true); assert.deepEqual(sent[1].args, ['wallet-import', '--replace']); assert.equal(c.db.umbra.nodes[a.id].staking, false); assert.ok(!seen.join().includes('my pass phrase')); assert.ok(!JSON.stringify(c.db).includes('my pass phrase')); assert.equal(c.historyIndex.length, 0);
 });
+test('what to do about errors', () => { const { advise } = require('../src/core/advice'); const k = (t, c) => advise(t, c)?.key;
+  assert.equal(k('root@x: Permission denied (publickey,password).', { auth: 'password' }), 'badpass'); assert.equal(k('Permission denied (publickey,password).', { auth: 'key' }), 'badkey'); assert.equal(k('Permission denied (publickey).', { auth: 'password' }), 'keysonly');
+  assert.equal(k('Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures'), 'toomany'); assert.equal(k('WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!'), 'hostkey'); assert.equal(k('ssh: connect to host a port 22: Connection timed out'), 'timeout'); assert.equal(k('kex_exchange_identification: read: Connection reset by peer'), 'hangup');
+  assert.equal(k('E: Could not get lock /var/lib/dpkg/lock-frontend'), 'apt'); assert.equal(k('error: stopping this validator now could stop the network'), 'halt'); assert.equal(k('all fine'), undefined);
+  assert.match(advise('Host key verification failed. SHA256:kRDiEbrTkkLUwlwaD5XiWS8BxbwcZ/poERgs1isf6QE').steps.join(), /kRDiEbr/); assert.match(advise('Permission denied, please try again.', { user: 'ubuntu' }).why, /ubuntu/);
+  for (const t of ['Permission denied (password).', 'Too many authentication failures', 'Host key verification failed']) assert.ok(advise(t).fatal, t); for (const t of ['Connection refused', 'Connection timed out']) assert.ok(!advise(t).fatal, t); });
+test('a refused password is not tried again, nor in the background', async (t) => {
+  const c = fresh(t); const log = path.join(tmp(), 'log'); process.env.FAKE_LOG = log; t.after(() => { delete process.env.FAKE_LOG; }); const a = add(c, 'pw1', { auth: 'password' }); c.setSecret(a.id, 'password', 'wrong');
+  const tries = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').length : 0);
+  const done = new Promise((res) => { const f = (n, d) => { if (n === 'run:done') { c.off('event', f); res(c.getRun(d.runId)); } }; c.on('event', f); });
+  c.startRun({ type: 'command', interpreter: 'sh', command: 'true', hostIds: [a.id], retries: 3 }); const r = await done;
+  assert.equal(r.hosts[0].state, 'unreachable'); assert.equal(r.hosts[0].attempts, 1); assert.equal(tries(), 1); assert.ok(c.refusedNow(a.id));
+  c.db.umbra.nodes[a.id] = { slot: 0 }; await c.umbraRefresh(); assert.equal(tries(), 1, 'asked again in the background'); await c.refreshStatus(undefined, true); assert.equal(tries(), 1); assert.match(c.status[a.id].message, /refused the last sign-in/);
+  c.setSecret(a.id, 'password', `secret '"$x for pw1`); assert.ok(!c.refusedNow(a.id)); await c.umbraRefresh(); assert.equal(tries(), 2); assert.ok(!c.refusedNow(a.id));
+});

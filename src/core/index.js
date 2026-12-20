@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHash } = require('crypto');
 const { EventEmitter } = require('events');
 const { spawn } = require('child_process');
 const A = require('./args');
@@ -16,7 +16,7 @@ const status = require('./status');
 const F = require('./files');
 const U = require('./umbra');
 const backup = require('./backup');
-const keystore = require('./keystore');
+const keystore = require('./keystore'); const { advise } = require('./advice');
 
 const DEFAULTS = {
   hosts: [], groups: {}, options: { ConnectTimeout: '10', ServerAliveInterval: '15', ServerAliveCountMax: '3', StrictHostKeyChecking: 'accept-new' },
@@ -35,7 +35,7 @@ const ID = /^[\w-]{1,64}$/;
 class Core extends EventEmitter {
   constructor(dir, platform = {}) {
     super();
-    this.dir = dir; this.platform = platform; this.runs = new Map(); this.tunnels = new Map(); this.memorySecrets = {}; this.status = {}; this.books = new Map(); this.notices = [];
+    this.dir = dir; this.platform = platform; this.runs = new Map(); this.refused = new Map(); this.tunnels = new Map(); this.memorySecrets = {}; this.status = {}; this.books = new Map(); this.notices = [];
     fs.mkdirSync(path.join(dir, 'history'), { recursive: true, mode: 0o700 });
     this.askpass = installAskpass(path.join(dir, 'bin'));
     this.db = { ...structuredClone(DEFAULTS), ...this.read('data.json', {}) };
@@ -278,6 +278,7 @@ class Core extends EventEmitter {
     let buf = []; let t = null; const flush = () => { clearTimeout(t); t = null; if (buf.length) { const b = buf; buf = []; this.emit('event', 'run:output', b); } };
     run.flush = flush;
     if (!meta.silent) run.on('output', (o) => { const l = buf.at(-1); if (l && l.hostId === o.hostId && l.stream === o.stream) l.data += o.data; else buf.push({ ...o }); t ||= setTimeout(flush, 60); });
+    run.on('host', (h) => { if (!h.endedAt) return; const r = run.results.get(h.hostId); if (r?.state === 'ok') this.refused.delete(h.hostId); else if (r?.state === 'unreachable' && advise(r.chunks.filter((c) => c[0] === 'err').map((c) => c[1]).join('').slice(-4000))?.fatal) this.refused.set(h.hostId, this.signIn(h.hostId)); });
     if (!meta.silent) run.on('host', (h) => { flush(); this.emit('event', 'run:host', h); });
     if (!meta.silent) run.on('status', (s) => this.emit('event', 'run:status', s));
     run.on('done', (s) => {
@@ -328,8 +329,10 @@ class Core extends EventEmitter {
 
   // ---- server status
   getStatus() { return this.status; }
-  refreshStatus(ids) {
-    const hostIds = this.db.hosts.filter((h) => (!ids || ids.includes(h.id)) && this.status[h.id]?.state !== 'checking').map((h) => h.id); if (!hostIds.length) return;
+  refreshStatus(ids, background) {
+    if (background) for (const h of this.db.hosts) if ((!ids || ids.includes(h.id)) && this.refusedNow(h.id)) this.status[h.id] = { ...this.status[h.id], state: 'unreachable', message: `Not checked by itself: it refused the last sign-in. ${this.status[h.id]?.message || ''}`.trim() };
+    if (background) this.emit('event', 'status', this.status);
+    const hostIds = this.db.hosts.filter((h) => (!ids || ids.includes(h.id)) && this.status[h.id]?.state !== 'checking' && !(background && this.refusedNow(h.id))).map((h) => h.id); if (!hostIds.length) return;
     for (const id of hostIds) this.status[id] = { ...this.status[id], state: 'checking' };
     this.emit('event', 'status', this.status);
     return new Promise((resolve) => {
@@ -379,10 +382,15 @@ class Core extends EventEmitter {
     const all = Object.values(this.umbra);
     return { common: { ...U.COMMON, ...this.db.umbra.common }, nodes: this.db.umbra.nodes, latest: this.latest || null, at: this.umbraAt * 60000, status: Object.fromEntries(this.db.hosts.filter((h) => this.umbra[h.id]).map((h) => { const s = this.umbra[h.id]; return [h.id, { ...s, problems: U.problems(s, all, { backedUp: this.db.umbra.nodes[h.id]?.backedUp }) }]; })) };
   }
+  // What a sign-in to this server depends on. A refusal is remembered until one of these changes.
+  signIn(id) { const h = this.db.hosts.find((x) => x.id === id) || {}; const sec = ['password', 'passphrase'].map((k) => createHash('sha256').update(this.getSecret(id, k) || '').digest('hex').slice(0, 12)); return JSON.stringify([h.host, h.port, h.user, h.auth, h.keyFile, h.jumpId, sec, this.hostKeyEpoch || 0]); }
+  refusedNow(id) { return this.refused.has(id) && this.refused.get(id) === this.signIn(id); }
   tellUmbra() { this.emit('event', 'umbra', this.umbraState()); }
   quietRun(job, meta = {}) { return new Promise((resolve, reject) => { try { this.startRun({ strategy: { concurrency: 20 }, timeout: 60, ...job }, { ...meta, silent: true, onDone: (run) => resolve([...run.results.values()].map((r) => ({ id: r.hostId, name: r.name, state: r.state, message: r.message, out: r.chunks.filter((c) => c[0] === 'out').map((c) => c[1]).join(''), err: r.chunks.filter((c) => c[0] === 'err').map((c) => c[1]).join('') }))) }); } catch (e) { reject(e); } }); }
   async umbraRefresh(ids) {
-    const hostIds = this.db.hosts.filter((h) => (ids ? ids.includes(h.id) : this.umbra[h.id]?.installed || this.db.umbra.nodes[h.id])).map((h) => h.id); if (!ids) this.umbraAt = Math.floor(Date.now() / 60000); if (!hostIds.length) return this.umbraState();
+    // In the background, a server that refused the last sign-in isn't asked again with the same
+    // sign-in: servers block addresses after a few failures.
+    const hostIds = this.db.hosts.filter((h) => (ids ? ids.includes(h.id) : (this.umbra[h.id]?.installed || this.db.umbra.nodes[h.id]) && !this.refusedNow(h.id))).map((h) => h.id); if (!ids) this.umbraAt = Math.floor(Date.now() / 60000); if (!hostIds.length) return this.umbraState();
     const urgent = () => new Set(Object.entries(this.umbraState().status).flatMap(([id, s]) => s.problems.filter((p) => p[0] === 2).map((p) => `${id}|${p[1].replace(/\d[\d,.]*/g, '#')}`))); const before = urgent();
     for (const r of await this.quietRun({ type: 'umbra', action: 'status', hostIds })) {
       const s = r.state === 'ok' ? U.parseStatus(r.out) : null;
@@ -574,6 +582,7 @@ class Core extends EventEmitter {
     await Promise.all(Array.from({ length: 12 }, work)); return out.sort((a, b) => a.name.localeCompare(b.name));
   }
   async trustHostKeys(items) {
+    this.hostKeyEpoch = (this.hostKeyEpoch || 0) + 1;
     const f = this.knownFile(); fs.mkdirSync(path.dirname(f), { recursive: true, mode: 0o700 });
     for (const it of items) {
       if (!it.lines?.length) continue;
@@ -583,7 +592,7 @@ class Core extends EventEmitter {
       fs.appendFileSync(f, (old && !old.endsWith('\n') ? '\n' : '') + it.lines.join('\n') + '\n', { mode: 0o600 });
     }
   }
-  async forgetHostKeys(ids) { for (const h of this.db.hosts.filter((x) => ids.includes(x.id))) await this.tool(this.bins().keygen, ['-R', (await this.resolveName(h)).name, '-f', this.knownFile()]); }
+  async forgetHostKeys(ids) { this.hostKeyEpoch = (this.hostKeyEpoch || 0) + 1; for (const h of this.db.hosts.filter((x) => ids.includes(x.id))) await this.tool(this.bins().keygen, ['-R', (await this.resolveName(h)).name, '-f', this.knownFile()]); }
 
   // Opens an ordinary terminal window. Saved passwords are not passed to it.
   openTerminal(id) {

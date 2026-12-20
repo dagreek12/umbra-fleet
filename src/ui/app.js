@@ -35,7 +35,7 @@ window.fleet.on((name, d) => {
   else if (name === 'status') { S.status = d; if (S.page === 'status') drawStatus(); }
   else if (name === 'umbra') { S.umbra = d; drawNav(); if (UPAGES.includes(S.page)) drawUmbra?.(); }
   else if (name === 'runbook') { S.db.books[d.id] = d; if (S.page === 'runbooks') render(); }
-  else if (name === 'error') toast(d, true);
+  else if (name === 'error') fail(new Error(d));
 });
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && menuOpen) { menuOpen = null; drawNav(); }

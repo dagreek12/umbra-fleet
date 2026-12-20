@@ -86,6 +86,8 @@ const spare = (a) => Math.floor(((a.spendable || 0) - 1) * 100 + 1e-6) / 100;
 async function todo([staking, stake, stakeDone, webhost, registered]) {
   const s = readJson(STATE, {}); const a = s.chain; const n = s.network; if (!a || !n || Date.now() - s.seen > 120000 || Date.now() - n.tipTime > 120000 || !n.peers) return '';
   const tried = (f) => { try { return Date.now() - fs.statSync(path.join(DIR, f)).mtimeMs < 1800000; } catch { return false; } };
+  // A jailed validator rejoins once its jail is over, while the node is healthy.
+  if (a.jailedUntil != null && n.height >= a.jailedUntil && a.staked > 0 && !tried('last-unjail')) return 'unjail';
   if (staking === 'yes' && !stakeDone && stake === 'all') {
     // A webhost can't register below its own minimum, so it goes on adding coins until it is there.
     const amt = spare(a); const goal = webhost === 'yes' ? s.webhostMin || 100000 : 0;
@@ -103,6 +105,7 @@ async function todo([staking, stake, stakeDone, webhost, registered]) {
   else if (cmd === 'safe') process.exitCode = (await safe()) ? 0 : 1;
   else if (cmd === 'health') process.exitCode = (await health(+a[0] || 180, +a[1] || 0)) ? 0 : 1;
   else if (cmd === 'height') { const s = await api('/api/status'); console.log(Date.now() - s.tipTime < 120000 ? s.height : 0); }
+  else if (cmd === 'jail') { const x = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); console.log(x.jailedUntil == null ? 'free' : `${x.jailedUntil} ${x.height}`); }
   else if (cmd === 'staked') console.log((await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)).staked);
   else if (cmd === 'unstaked') { // is it safe to take this node's wallet away?
     let a; try { a = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); } catch { console.error('error: the node is not answering, so its stake can’t be checked. Wait until it is, or stop it first.'); process.exitCode = 1; return; }

@@ -121,3 +121,5 @@ dialog.quick{margin-top:12vh;width:min(600px,94vw);border-radius:16px;overflow:h
 @media (max-width:1180px){.patch footer{grid-area:auto/1/auto/-1}}
 @media (max-width:1060px){#nav .brand{font-size:0;gap:0}#nav{padding:0 10px}#nav .tab{padding:0 8px}#nav .sep{margin:0 3px}.hero svg{max-height:260px}}
 .deploy td .row{flex-wrap:nowrap}.deploy .check{white-space:nowrap}
+
+.advice{border:1px solid var(--line);border-left:4px solid var(--cta);background:var(--surface);border-radius:6px;padding:10px 14px;margin:10px 0;display:grid;gap:6px;max-width:78ch}.advice p,.advice ol{margin:0}.advice ol{padding-left:20px}.advice .cmd code{background:var(--field);border:1px solid var(--line);padding:3px 7px;border-radius:4px;overflow-wrap:anywhere}.toast .btn.quiet{color:#f5d48c;padding-left:0}

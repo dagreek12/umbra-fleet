@@ -1,4 +1,5 @@
 'use strict';
+const { advise } = require('./advice');
 const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { EventEmitter } = require('events');
@@ -179,7 +180,9 @@ class BatchRun extends EventEmitter {
       } else { state = 'failed'; message = x.code === null ? `Ended by ${x.signal}` : `Exit code ${x.code}`; }
       if (spec.conclude && ['ok', 'failed'].includes(state) && !x.error) { const c = spec.conclude(x, errTail); r.summary = c.summary || ''; if (state === 'failed') message = c.message || message; }
       }
-      const again = n < tries && !this.stopping && !r.cancelled && (state === 'unreachable' || (job.retryOn === 'any' && ['failed', 'timeout'].includes(state)));
+      // A refused sign-in or changed host key fails the same way every time, and each try can count
+      // towards the server blocking this computer, so those are never tried again.
+      const again = n < tries && !this.stopping && !r.cancelled && ((state === 'unreachable' && !advise(errTail)?.fatal) || (job.retryOn === 'any' && ['failed', 'timeout'].includes(state)));
       if (again) {
         this.append(r, 'sys', `Attempt ${n} of ${tries}: ${message}. Trying again.\n`);
         await this.sleep((+job.retryDelay || 0) * 1000, host.id); await this.gate();
