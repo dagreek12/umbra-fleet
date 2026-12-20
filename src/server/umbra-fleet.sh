@@ -118,16 +118,16 @@ due() { # is the newest version one this server should install?
 # Downloads and builds T_REF into its own folder: sets N_DIR, N_VER, N_COMMIT
 build() {
   rm -rf "${BASE:?}"/build.* # left by a failed attempt; the lock is ours
-  local w out; w=$(mktemp -d "$BASE/build.XXXXXX"); chmod 755 "$w"
+  local w out; w=$(mktemp -d "$BASE/build.XXXXXX"); chmod 755 "$w"; chown "$SVC:$SVC" "$w"
+  # The download is fetched, unpacked, built and tested as $SVC, which has no sudo and
+  # can't change the system. Only the finished, tested folder is handed to root.
+  local quiet=(runuser -u "$SVC" -- env HOME="$w" npm_config_cache="$w/.npm" PATH="$BASE/node/bin:$PATH" ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1})
   say "Downloading $T_WHAT of $REPO"
-  get "$GH_TAR/$REPO/tar.gz/$T_REF" "$w/src.tgz"
-  N_COMMIT=$(gzip -dc "$w/src.tgz" 2>/dev/null | head -c 2048 | tr -d '\0' | grep -aoE 'comment=[0-9a-f]{40,64}' | head -1 | cut -d= -f2 || true)
-  mkdir "$w/src"; tar -xzf "$w/src.tgz" -C "$w/src" --strip-components=1 --no-same-owner
+  "${quiet[@]}" curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 "$GH_TAR/$REPO/tar.gz/$T_REF" -o "$w/src.tgz" || die "the download from GitHub failed"
+  N_COMMIT=$("${quiet[@]}" sh -c 'gzip -dc "$1" 2>/dev/null | head -c 2048 | tr -d "\0" | grep -aoE "comment=[0-9a-f]{40,64}" | head -1 | cut -d= -f2' _ "$w/src.tgz" || true)
+  "${quiet[@]}" mkdir "$w/src"; "${quiet[@]}" tar -xzf "$w/src.tgz" -C "$w/src" --strip-components=1 --no-same-owner
   [ -f "$w/src/app/scripts/node.js" ] || die "that download is not the Umbra source"
   say "Building"
-  chown -R "$SVC:$SVC" "$w"
-  # Nothing from the download runs as root while it is being built and tested.
-  local quiet=(runuser -u "$SVC" -- env HOME="$w" npm_config_cache="$w/.npm" PATH="$BASE/node/bin:$PATH" ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1})
   (cd "$w/src" && "${quiet[@]}" bash scripts/build.sh --no-zip >/dev/null)
   out=$w/src/dist/umbra-node; [ -f "$out/scripts/node.js" ] || out=$w/src/app
   (cd "$out" && "${quiet[@]}" npm install --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null)
@@ -369,6 +369,7 @@ upgrade() {
 # Every minute: statistics, then the one-time jobs that wait for coins to arrive.
 tend() {
   need_root; load; [ -n "$VERSION" ] || return 0
+  if [ ! -x "$NODE" ]; then lock 5; ready; systemctl restart "$UNIT"; fi
   exec 9>/run/umbra-fleet.lock; flock -n 9 || return 0
   agent collect || return 0
   local todo; todo=$(agent todo "$STAKING" "$STAKE" "$STAKE_DONE" "$WEBHOST" "$REGISTERED" || true)
@@ -394,6 +395,8 @@ stake_tx() { # stake|unstake AMOUNT
   done
   echo "error: the stake did not change. Try again in a minute." >&2; return 1
 }
+# Puts back what Umbra Fleet needs on this server if something removed it.
+ready() { if [ ! -x "$NODE" ]; then say "Installing what Umbra Fleet needs on this server"; packages; node_runtime; fi; }
 halt_ok() {
   [ "${1:-}" != --force ] || return 0
   if [ ! -x "$NODE" ]; then
@@ -414,14 +417,14 @@ case "$cmd" in
   tend) tend;;
   status) agent status;;
   logs) need_root; journalctl -u "$UNIT" -n "${1:-100}" --no-pager -o short-iso;;
-  restart) need_root; lock; load; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
-  stop) need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
-  start) need_root; lock; load; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
-  stake) need_root; lock; load; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
-  unstake) need_root; lock; load; money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
-  unjail) need_root; lock; load; wallet unjail; agent collect || true;;
-  register-webhost) need_root; lock; load; [ "$WEBHOST" = yes ] || die "this server isn't deployed as a webhost"; register || die "the webhost could not be registered"; agent collect || true;;
-  wallet-export) need_root; load; "$NODE" -e 'const f=require("fs"),[k,p]=process.argv.slice(1);const ks=JSON.parse(f.readFileSync(k));console.log("FLEETKEY "+JSON.stringify({address:ks.address,keystore:ks,passphrase:f.readFileSync(p,"utf8").replace(/\r?\n$/,"")}))' "$DATA/founder.keystore.json" "$ETC/passphrase";;
+  restart) need_root; lock; load; ready; halt_ok "${1:-}"; systemctl restart "$UNIT"; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
+  stop) need_root; lock; load; ready; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
+  start) need_root; lock; load; ready; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
+  stake) need_root; lock; load; ready; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
+  unstake) need_root; lock; load; ready; money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
+  unjail) need_root; lock; load; ready; wallet unjail; agent collect || true;;
+  register-webhost) need_root; lock; load; ready; [ "$WEBHOST" = yes ] || die "this server isn't deployed as a webhost"; register || die "the webhost could not be registered"; agent collect || true;;
+  wallet-export) need_root; load; ready; "$NODE" -e 'const f=require("fs"),[k,p]=process.argv.slice(1);const ks=JSON.parse(f.readFileSync(k));console.log("FLEETKEY "+JSON.stringify({address:ks.address,keystore:ks,passphrase:f.readFileSync(p,"utf8").replace(/\r?\n$/,"")}))' "$DATA/founder.keystore.json" "$ETC/passphrase";;
   wallet-import)
     need_root; lock; load; IFS= read -r line; live=no; old=''
     [ -f "$CONF" ] || [ -z "$(foreign)" ] || die "an Umbra node already runs here"
@@ -447,7 +450,7 @@ case "$cmd" in
     if [ "$live" = yes ]; then systemctl start "$UNIT"; agent health 180 || die "the wallet $new is in place but the node did not come back. Look at its log."; agent collect || true; say "Wallet $new is in use"; else say "Wallet $new is in place. Deploy this server next."; fi;;
   signing) agent signing "${1:-}";;
   remove)
-    need_root; lock; load; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT" 2>/dev/null || true; systemctl disable -q --now umbra-fleet-tend.timer umbra-fleet-upgrade.timer 2>/dev/null || true
+    need_root; lock; load; ready; halt_ok "${1:-}"; systemctl disable -q --now "$UNIT" 2>/dev/null || true; systemctl disable -q --now umbra-fleet-tend.timer umbra-fleet-upgrade.timer 2>/dev/null || true
     rm -f /etc/systemd/system/umbra-fleet-tend.service /etc/systemd/system/umbra-fleet-tend.timer /etc/systemd/system/umbra-fleet-upgrade.service /etc/systemd/system/umbra-fleet-upgrade.timer /etc/systemd/system/umbra-node.service /etc/umbra/fleet.conf
     systemctl daemon-reload; rm -rf /opt/umbra-fleet; say "Removed. The wallet and chain are still in $DATA, its passphrase in $ETC/passphrase.";;
   *) sed -n '2,23s/^# \{0,1\}//p' "$0";;

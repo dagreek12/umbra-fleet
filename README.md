@@ -84,6 +84,8 @@ Automatic upgrades run code from the repository as root on every node that has t
 - One validator key must never run in two places: signing twice costs 5% of the stake. Taking over a node moves its data folder instead of copying it, and **Move a key to a new server** refuses while the key is still signing.
 - Stopping, restarting and upgrading are refused when they could halt the network.
 - **Upload a wallet** on the Deploy page puts your own `founder.keystore.json` on a server. The passphrase is checked on your computer first. On a server that already has a node it replaces that node's wallet, only if nothing is staked with it; the old wallet is kept in `/var/lib/umbra/wallets`, and staking stays off until you turn it on. The passphrase is stored on the server, because the node signs with it, so don't use a wallet that holds your savings.
+- Umbra Fleet brings its own tools along with every command, and puts back Node.js and the packages it needs if something removed them, so a server needs nothing beforehand.
+- The Umbra download is fetched, unpacked, built and tested as `umbra-node`, which has no sudo. Only the finished, tested version is handed to root.
 - Key backups are encrypted with your passphrase (scrypt and AES-256-GCM) and never written to history.
 - Amounts are always confirmed before staking or unstaking. Automatic staking happens once per deployment setting, so coins you unstake are not staked again.
 

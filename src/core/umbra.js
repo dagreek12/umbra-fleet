@@ -11,7 +11,7 @@ let packed = null;
 function tools() {
   if (packed) return packed; const b = (f) => zlib.gzipSync(fs.readFileSync(path.join(DIR, f)), { level: 9 }).toString('base64'); const sh = b('umbra-fleet.sh'); const js = b('agent.js'); const id = createHash('sha256').update(sh + js).digest('hex').slice(0, 16);
   packed = `set -e
-if [ "$(cat /opt/umbra-fleet/.tools 2>/dev/null)" != ${id} ] || [ ! -x /usr/local/sbin/umbra-fleet ]; then
+if [ "$(cat /opt/umbra-fleet/.tools 2>/dev/null)" != ${id} ] || [ ! -x /usr/local/sbin/umbra-fleet ] || [ ! -f /opt/umbra-fleet/agent.js ]; then
 mkdir -p /opt/umbra-fleet /usr/local/sbin
 echo ${js} | base64 -d | gzip -d > /opt/umbra-fleet/agent.js.new
 echo ${sh} | base64 -d | gzip -d > /usr/local/sbin/umbra-fleet.new
