@@ -517,7 +517,18 @@ case "$cmd" in
     # Checked in full before anything here is touched.
     new=$(printf '%s' "$line" | "$NODE" -e 'const f=require("fs"),c=require("crypto");const d=JSON.parse(f.readFileSync(0,"utf8")),k=d.keystore;if(!k||!/^umb1[0-9a-f]{40}$/.test(k.address)||!k.crypto||!d.passphrase)throw new Error("not a wallet");if("umb1"+c.createHash("sha3-256").update(Buffer.from(k.publicKey,"hex")).digest("hex").slice(0,40)!==k.address)throw new Error("damaged wallet");f.writeFileSync(process.argv[1]+"/pass",d.passphrase+"\n",{mode:0o600});f.writeFileSync(process.argv[1]+"/key",JSON.stringify(k,null,2),{mode:0o600});console.log(k.address)' "$tmp" 2>/dev/null) || die "that is not a working Umbra wallet. Nothing was changed."
     if [ -e "$DATA/founder.keystore.json" ]; then
-      old=$(address); [ "$old" != "$new" ] || die "this server already has that wallet"
+      old=$(address)
+      if [ "$old" = "$new" ]; then
+        # The same wallet again: fine. Use the uploaded copy and passphrase if they differ (a wallet
+        # can be saved with another passphrase), keeping the old pair, and restart a running node.
+        if cmp -s "$tmp/key" "$DATA/founder.keystore.json" && cmp -s "$tmp/pass" "$ETC/passphrase"; then say "Wallet $new is already in place"; exit 0; fi
+        keep=$DATA/wallets/$old-$(date +%s); mkdir -p "$keep"; chmod 700 "$DATA/wallets" "$keep"; cp -p "$DATA/founder.keystore.json" "$keep/"; [ ! -f "$ETC/passphrase" ] || cp -p "$ETC/passphrase" "$keep/"
+        install -m 600 "$tmp/pass" "$ETC/passphrase"; install -m 600 "$tmp/key" "$DATA/founder.keystore.json"
+        if [ -f "$CONF" ]; then u=$(run_user); chown -hR "$u:" "$DATA"; chown "$u:" "$ETC/passphrase"; fi
+        note "The previous copy of this wallet and its passphrase are kept in $keep"
+        if systemctl is-active -q "$UNIT"; then systemctl restart "$UNIT"; agent health 180 || die "the node did not come back after the update. Look at its log."; fi
+        say "Wallet $new is in place, with the passphrase you gave"; exit 0
+      fi
       [ "${1:-}" = --replace ] || die "this server already has a wallet"
       # A server whose deploy never finished has never run a node with that wallet.
       if [ -f "$CONF" ] || systemctl is-active -q "$UNIT" 2>/dev/null; then agent unstaked || exit 1; else note "The wallet left here by an earlier deploy that didn't finish is set aside"; fi

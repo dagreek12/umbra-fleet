@@ -48,3 +48,10 @@ test('a refused password is not tried again, nor in the background', async (t) =
   c.setSecret(a.id, 'password', `secret '"$x for pw1`); assert.ok(!c.refusedNow(a.id)); await c.umbraRefresh(); assert.equal(tries(), 2); assert.ok(!c.refusedNow(a.id));
 });
 test('domains are cleaned up', () => { const j = (d) => U.argv({ action: 'deploy', common: { email: 'a@b.co' }, nodes: { a: { webhost: true, domain: d } } }, { id: 'a' }); for (const d of ['https://umbraproject.net', 'HTTPS://umbraproject.net/', 'http://umbraproject.net:443/x?y', 'umbraproject.net.']) assert.ok(j(d).join(' ').includes('--domain umbraproject.net '), d); assert.throws(() => j('not a domain'), /isn’t a domain name/); });
+test('uploading the wallet a server already runs', async (t) => {
+  const c = fresh(t); const a = add(c, 'n1'); const b = add(c, 'n2'); const w = walletFile('my pass phrase', 'b'); await c.umbraOpenWallet(JSON.stringify(w), 'my pass phrase');
+  const asked = []; c.umbraRefresh = async () => {}; c.umbra = { [a.id]: { installed: true, answering: true, address: w.address, service: { active: false } }, [b.id]: { installed: true, answering: true, address: 'umb1other' } };
+  c.quietRun = async (job) => { asked.push(job.action); return [{ id: job.hostIds[0], state: 'ok', out: job.action === 'signing' ? 'FLEETSIGNING yes' : '', err: '' }]; };
+  assert.deepEqual(await c.umbraInstallKey(w.address, a.id, false), { done: true }); assert.deepEqual(asked, ['wallet-import'], 'its own signing is not a second copy');
+  asked.length = 0; c.umbra[a.id].address = 'umb1else'; await assert.rejects(c.umbraInstallKey(w.address, a.id, false), /signed a block/); assert.deepEqual(asked, ['signing']);
+});
