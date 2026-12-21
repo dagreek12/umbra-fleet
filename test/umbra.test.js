@@ -61,3 +61,6 @@ test('deploys go on past a failed server; upgrades stop', async (t) => {
   assert.equal(jobs[0].strategy.stopAfter, undefined); assert.equal(jobs[0].strategy.concurrency, 1); assert.ok(U.argv(jobs[0], { id: a.id }).includes('--stop-old-node')); assert.equal(jobs[1].strategy.stopAfter, 1);
 });
 test('unstake all', () => { assert.deepEqual(U.argv({ type: 'umbra', action: 'unstake', amount: 'all' }, { id: 'a' }), ['unstake', 'all']); assert.throws(() => U.argv({ type: 'umbra', action: 'unstake', amount: 'some' }, { id: 'a' }), /amount/); });
+test('the node API setting', () => { const j = (n) => U.argv({ action: 'deploy', common: {}, nodes: { a: n } }, { id: 'a' }).join(' ');
+  assert.match(j({}), /--api off/); assert.match(j({ api: true }), /--api on --api-port 8787 --api-local/); assert.match(j({ api: true, apiLocal: false, apiPort: '8080' }), /--api on --api-port 8080 --api-public/);
+  assert.throws(() => j({ api: true, apiPort: '80' }), /1024 to 65535/); assert.throws(() => j({ api: true, apiPort: '7447' }), /used by the node itself/); assert.throws(() => j({ api: true, apiPort: 'x' }), /1024 to 65535/); });

@@ -3,7 +3,7 @@
 // resets when it restarts, and answers the questions umbra-fleet.sh asks before it acts.
 const fs = require('fs'); const http = require('http'); const tls = require('tls'); const path = require('path'); const { execFileSync } = require('child_process');
 const CONF = process.env.FLEET_CONF || '/etc/umbra/fleet.conf'; const DIR = process.env.FLEET_STATE || '/var/lib/umbra-fleet'; const DATA = process.env.FLEET_DATA || '/var/lib/umbra'; const STATE = path.join(DIR, 'state.json');
-const API = +process.env.FLEET_API || 8787; const METRICS = +process.env.FLEET_METRICS || 9464; const UNIT = 'umbra-node';
+const API = +process.env.FLEET_API || +(conf() || {}).API_PORT || 8787; const METRICS = +process.env.FLEET_METRICS || 9464; const UNIT = 'umbra-node';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sh = (f, a) => { try { return execFileSync(f, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 64e6 }).trim(); } catch { return ''; } };
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };

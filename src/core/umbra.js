@@ -4,7 +4,7 @@ const fs = require('fs'); const path = require('path'); const zlib = require('zl
 const { q } = require('./args');
 const DIR = path.join(__dirname, '..', 'server');
 const COMMON = { repo: 'dagreek12/Umbra', channel: 'auto', auto: false, region: '', cover: 'off', email: '', extra: '', switchUser: true, adminKey: '', watch: true };
-const NODE = { webhost: false, domain: '', staking: false, stake: '2000', region: '' };
+const NODE = { webhost: false, domain: '', staking: false, stake: '2000', region: '', api: false, apiLocal: true, apiPort: '8787' };
 const ACTIONS = { deploy: 'Deploy', upgrade: 'Upgrade', restart: 'Restart', start: 'Start', stop: 'Stop', stake: 'Stake', unstake: 'Unstake', unjail: 'Rejoin after jail', 'register-webhost': 'Register webhost', logs: 'Log', remove: 'Remove' };
 let packed = null;
 // The server tools travel inside the command, so a server needs nothing beforehand.
@@ -33,6 +33,8 @@ function argv(job, host) {
     const c = { ...COMMON, ...job.common }; const n = { ...NODE, ...job.nodes?.[host.id] }; const out = ['deploy', n.webhost ? '--webhost' : '--no-webhost', n.staking ? '--staking' : '--no-staking', c.auto ? '--auto-upgrade' : '--no-auto-upgrade', '--channel', c.channel, '--repo', c.repo.trim(), '--slot', String(n.slot || 0), '--cover', c.cover];
     if (n.staking) { out.push('--stake', n.stake === 'all' ? 'all' : amount(n.stake)); if (n.stake === 'all' && job.stakeAgain) out.push('--stake-again'); }
     const domain = n.webhost ? cleanDomain(n.domain) : ''; if (domain && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) throw new Error(`"${String(n.domain).trim()}" isn’t a domain name. Write it like node1.example.com`); out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
+    // The node's API: Umbra Fleet always reads it on this server; this decides the port and whether the internet can reach it.
+    if (n.api) { const p = String(n.apiPort ?? '').trim() || '8787'; if (!/^\d{4,5}$/.test(p) || +p < 1024 || +p > 65535) throw new Error(`The API port for this server must be a number from 1024 to 65535, not "${p}"`); if (['7447', '7443', '9464', '51820'].includes(p)) throw new Error(`Port ${p} is used by the node itself. Choose another API port, such as 8080`); out.push('--api', 'on', '--api-port', p, n.apiLocal === false ? '--api-public' : '--api-local'); } else out.push('--api', 'off');
     const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
     if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
     return out;

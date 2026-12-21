@@ -75,8 +75,8 @@ get() { curl -fsSL --retry 3 --connect-timeout 15 --max-time "${3:-600}" "$1" -o
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 
 # ---- settings, kept between runs
-KEYS="REPO CHANNEL WEBHOST DOMAIN EMAIL STAKING STAKE STAKE_DONE REGISTERED AUTO SLOT REGION COVER PORT SEEDS EXTRA GENESIS_HASH VERSION COMMIT BAD TEST_CRYPTO"
-REPO=dagreek12/Umbra CHANNEL=auto WEBHOST=no DOMAIN='' EMAIL='' STAKING=no STAKE=2000 STAKE_DONE='' REGISTERED='' AUTO=no SLOT=0 REGION='' COVER=off PORT=7447 SEEDS=$MAINNET_SEEDS EXTRA='' GENESIS_HASH=$MAINNET_HASH VERSION='' COMMIT='' BAD='' TEST_CRYPTO=${TEST_CRYPTO:-}
+KEYS="REPO CHANNEL WEBHOST DOMAIN EMAIL STAKING STAKE STAKE_DONE REGISTERED AUTO SLOT REGION COVER PORT SEEDS EXTRA GENESIS_HASH VERSION COMMIT BAD TEST_CRYPTO API_ON API_PORT API_LOCAL"
+REPO=dagreek12/Umbra CHANNEL=auto WEBHOST=no DOMAIN='' EMAIL='' STAKING=no STAKE=2000 STAKE_DONE='' REGISTERED='' AUTO=no SLOT=0 REGION='' COVER=off PORT=7447 SEEDS=$MAINNET_SEEDS EXTRA='' GENESIS_HASH=$MAINNET_HASH VERSION='' COMMIT='' BAD='' TEST_CRYPTO=${TEST_CRYPTO:-} API_ON=no API_PORT=8787 API_LOCAL=yes
 load() { if [ -r "$CONF" ]; then . "$CONF"; fi; }
 save() { mkdir -p "$ETC"; local k; { echo "# written by umbra-fleet"; for k in $KEYS; do printf '%s=%q\n' "$k" "${!k}"; done; } > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"; }
 run_user() { if [ "$WEBHOST" = yes ]; then echo root; else echo "$SVC"; fi; }
@@ -377,7 +377,7 @@ website() { # Umbra's own Apache2 script, then a check that the domain really le
 }
 endpoint() { if [ -n "$DOMAIN" ]; then echo "wss://$DOMAIN/$(cat "$ETC/apache-$DOMAIN.secret")"; else echo "$(curl -fsS4 --max-time 15 https://api.ipify.org || hostname -I | awk '{print $1}'):$PORT"; fi; }
 units() {
-  local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API --api-host 127.0.0.1 --metrics-port $METRICS --cover $COVER"
+  local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API_PORT --api-host $([ "$API_ON" = yes ] && [ "$API_LOCAL" = no ] && echo 0.0.0.0 || echo 127.0.0.1) --metrics-port $METRICS --cover $COVER"
   if [ -n "$SEEDS" ]; then flags="$flags --seeds $SEEDS"; fi
   if [ -n "$REGION" ]; then flags="$flags --region $REGION"; fi
   if [ "$WEBHOST" = yes ]; then flags="$flags --vpn-server $VPNPORT $WSFLAGS"; fi
@@ -458,6 +458,9 @@ firewall() {
   command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active' || return 0
   ufw allow "$PORT/tcp" >/dev/null; note "Opened TCP $PORT in the firewall"
   if [ "$WEBHOST" = yes ] && [ -z "$DOMAIN" ]; then ufw allow "$VPNPORT/udp" >/dev/null; note "Opened UDP $VPNPORT in the firewall"; fi
+  # The API: open only when it is meant for the internet; a port it no longer uses is closed again.
+  if [ -n "${OLD_API_PORT:-}" ] && { [ "$OLD_API_PORT" != "$API_PORT" ] || [ "$API_ON" != yes ] || [ "$API_LOCAL" = yes ]; }; then ufw delete allow "$OLD_API_PORT/tcp" >/dev/null 2>&1 || true; fi
+  if [ "$API_ON" = yes ] && [ "$API_LOCAL" = no ]; then ufw allow "$API_PORT/tcp" >/dev/null; note "Opened TCP $API_PORT in the firewall for the API"; fi
 }
 point_at() { ln -sfn "$1" "$CUR.new"; mv -Tf "$CUR.new" "$CUR"; }
 tidy() { # keep this version and the newest three
@@ -468,13 +471,13 @@ tidy() { # keep this version and the newest three
 
 # ---- commands
 deploy() {
-  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no STOP_OLD=no; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
+  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no STOP_OLD=no; OLD_API_PORT=''; if [ "$API_ON" = yes ] && [ "$API_LOCAL" = no ]; then OLD_API_PORT=$API_PORT; fi; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
   while [ $# -gt 0 ]; do
     case "$1" in
-      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --stop-old-node) STOP_OLD=yes;; --stake-again) again=yes;;
-      --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key)
+      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --api-local) API_LOCAL=yes;; --api-public) API_LOCAL=no;; --stop-old-node) STOP_OLD=yes;; --stake-again) again=yes;;
+      --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key|--api|--api-port)
         [ $# -ge 2 ] || die "$1 needs a value"
-        case "$1" in --domain) DOMAIN=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
+        case "$1" in --domain) DOMAIN=$2;; --api) API_ON=$2;; --api-port) API_PORT=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
       *) die "unknown flag $1";;
     esac; shift
   done
@@ -490,6 +493,10 @@ deploy() {
   [[ "$SEEDS" =~ $ok_seeds ]] || die "--seeds takes host:port,host:port"; [[ "$GENESIS_HASH" =~ ^[0-9a-f]{64}$ ]] || die "--genesis-hash takes 64 hex digits"
   [[ "$EXTRA" =~ $ok_extra ]] || die "--extra has characters that aren't allowed"
   [[ -z "$ADMIN_KEY" || "$ADMIN_KEY" =~ $ok_key ]] || die "--admin-key is not a public key"
+  [[ "$API_ON" =~ ^(yes|no|on|off)$ ]] || die "--api takes on or off"; case "$API_ON" in on) API_ON=yes;; off) API_ON=no;; esac
+  [[ "$API_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$API_PORT" -ge 1024 ] && [ "$API_PORT" -le 65535 ] || die "--api-port takes a port from 1024 to 65535"
+  if [ "$API_ON" = no ]; then API_PORT=8787 API_LOCAL=yes; fi # Umbra Fleet still reads the node there, on this server only
+  case "$API_PORT" in "$PORT"|"$METRICS"|"$WSPORT"|"$VPNPORT") die "API port $API_PORT is already used by the node itself. Choose another, such as 8080";; esac
   if [ "$STAKE" != "$old_stake" ] || { [ "$STAKE" = all ] && [ $again = yes ]; }; then STAKE_DONE=''; fi
   if [ "$DOMAIN" != "$old_domain" ]; then REGISTERED=''; fi
   [ "$(df -Pk /opt | awk 'NR==2{print $4}')" -gt 3000000 ] || die "less than 3 GB is free on this server"
