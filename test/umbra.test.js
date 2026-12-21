@@ -64,3 +64,11 @@ test('unstake all', () => { assert.deepEqual(U.argv({ type: 'umbra', action: 'un
 test('the node API setting', () => { const j = (n) => U.argv({ action: 'deploy', common: {}, nodes: { a: n } }, { id: 'a' }).join(' ');
   assert.match(j({}), /--api off/); assert.match(j({ api: true }), /--api on --api-port 8787 --api-local/); assert.match(j({ api: true, apiLocal: false, apiPort: '8080' }), /--api on --api-port 8080 --api-public/);
   assert.throws(() => j({ api: true, apiPort: '80' }), /1024 to 65535/); assert.throws(() => j({ api: true, apiPort: '7447' }), /used by the node itself/); assert.throws(() => j({ api: true, apiPort: 'x' }), /1024 to 65535/); });
+test('one change at a time per server', async (t) => {
+  const c = fresh(t); const a = add(c, 'n1'); const b = add(c, 'n2'); c.db.umbra.common = { ...c.db.umbra.common, switchUser: false };
+  c.runs.set('r1', { cancel: () => {}, job: { type: 'umbra', action: 'upgrade' }, startedAt: Date.now() - 180000, results: new Map([[a.id, { state: 'running' }]]) });
+  await assert.rejects(c.umbraRun('deploy', [a.id, b.id]), /n1 is still busy with an upgrade, started 3 min ago/);
+  const jobs = []; c.startRun = (job) => { jobs.push(job); return { runId: 'x' }; };
+  await c.umbraRun('logs', [a.id]); await c.umbraRun('stop', [b.id]); assert.equal(jobs.length, 2);
+  c.runs.get('r1').results.get(a.id).endedAt = Date.now(); await c.umbraRun('deploy', [a.id]); assert.equal(jobs.length, 3);
+});
