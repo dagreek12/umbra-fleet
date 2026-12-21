@@ -110,7 +110,7 @@ async function todo([staking, stake, stakeDone, webhost, registered]) {
   else if (cmd === 'unstaked') { // is it safe to take this node's wallet away? A stopped node goes by what was last seen.
     let st; try { st = (await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)).staked; } catch { const last = readJson(STATE, {}); if (last.chain && last.address === readJson(path.join(DATA, 'founder.keystore.json'), {}).address) st = last.chain.staked; }
     if (st === undefined) { console.error('error: the stake of the wallet on this server can’t be checked: the node is not answering and was never seen running. Start it first.'); process.exitCode = 1; }
-    else if (+st > 0) { console.error(`error: the wallet on this server has ${st} UMB staked. Unstake it first, or this validator goes offline and is penalised.`); process.exitCode = 1; }
+    else if (+st > 0) { console.error(`error: the wallet on this server has ${st} UMB staked. Unstake it first with Unstake on the Staking page (turning Staking off doesn't unstake), or this validator goes offline and is penalised.`); process.exitCode = 1; }
   }
   else if (cmd === 'spare') { const amt = spare(await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)); if (!(amt > 0)) process.exitCode = 1; else console.log(amt); }
   else if (cmd === 'todo') console.log(await todo(a));

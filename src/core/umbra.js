@@ -37,7 +37,7 @@ function argv(job, host) {
     if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
     return out;
   }
-  if (a === 'stake' || a === 'unstake') return [a, a === 'stake' && job.amount === 'all' ? 'all' : amount(job.amount)];
+  if (a === 'stake' || a === 'unstake') return [a, job.amount === 'all' ? 'all' : amount(job.amount)];
   if (a === 'status') return ['status'];
   if (a === 'logs') return ['logs', '200'];
   if (!ACTIONS[a] && a !== 'wallet-export' && a !== 'wallet-import' && a !== 'signing') throw new Error('Unknown action');

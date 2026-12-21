@@ -601,7 +601,11 @@ case "$cmd" in
   stop) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; agent collect >/dev/null 2>&1 || true; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
   start) need_root; lock; load; deployed; ready; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
   stake) need_root; lock; load; deployed; ready; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
-  unstake) need_root; lock; load; deployed; ready; money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
+  unstake)
+    need_root; lock; load; deployed; ready
+    # all: everything staked now (to six decimals, rounded down, as the wallet tool takes them)
+    if [ "${1:-}" = all ]; then a=$(agent staked) || exit 1; a=$(printf '%s' "$a" | sed -E 's/^([0-9]+)(\.[0-9]{1,6})?.*/\1\2/'); awk "BEGIN{exit !($a > 0)}" || die "nothing is staked with this wallet"; set -- "$a"; fi
+    money "${1:-}"; stake_tx unstake "$1" || exit 1; STAKE_DONE=unstaked; save; agent collect || true;;
   unjail)
     need_root; lock; load; deployed; ready; j=$(agent jail) || exit 1
     if [ "$j" = free ]; then say "This validator isn't jailed"; exit 0; fi

@@ -60,3 +60,4 @@ test('deploys go on past a failed server; upgrades stop', async (t) => {
   await c.umbraRun('deploy', [a.id, b.id], { stopOld: true }); await c.umbraRun('upgrade', [a.id, b.id]);
   assert.equal(jobs[0].strategy.stopAfter, undefined); assert.equal(jobs[0].strategy.concurrency, 1); assert.ok(U.argv(jobs[0], { id: a.id }).includes('--stop-old-node')); assert.equal(jobs[1].strategy.stopAfter, 1);
 });
+test('unstake all', () => { assert.deepEqual(U.argv({ type: 'umbra', action: 'unstake', amount: 'all' }, { id: 'a' }), ['unstake', 'all']); assert.throws(() => U.argv({ type: 'umbra', action: 'unstake', amount: 'some' }, { id: 'a' }), /amount/); });

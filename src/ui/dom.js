@@ -52,6 +52,7 @@ function adviceAction(k, ids, o) {
     case 'force': return o.job?.type === 'umbra' && ids.length > 0 && btn('Run with Force', () => umbraDo(o.job.action, ids, { force: true, amount: o.job.amount }, ['Run with Force?', 'This skips the check that keeps enough validators signing. The network can stall until others come back.', 'Run with Force']), 'danger');
     case 'log': return ids.length > 0 && typeof logs === 'function' && btn('Open the log', () => logs(ids));
     case 'deploy-page': return btn('Go to Deploy', () => go('deploy'));
+    case 'staking-page': return btn('Go to Staking', () => go('staking'));
     case 'stop-old': return ids.length > 0 && btn('Turn it off anyway', () => umbraDo('deploy', ids, { stopOld: true }, ['Turn off the node that is already there?', 'Only if it has no coins staked: a validator that stops is jailed and loses part of its stake. Its wallet and data are left where they are, and a new node with a new wallet is set up.', 'Turn it off and deploy']), 'danger');
   }
   return null;
