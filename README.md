@@ -89,6 +89,7 @@ Automatic upgrades run code from the repository as root on every node that has t
 - When something fails, a box says what went wrong and what to do, with buttons that fix it where they can. A refused password or changed host key is never retried by itself, so servers don't block your computer for repeated failed sign-ins.
 - Deploying where an Umbra node already runs turns that node off and leaves its wallet where it is, unless you take it over. A node with coins staked is left alone.
 - **API** on the Deploy page sets the node's API port and whether it is open to the internet (port opened in the firewall) or only on the server, for a proxy. Umbra Fleet always reads the node through it on the server; with the option off it stays at 127.0.0.1:8787.
+- **Node flags** on the Deploy page: extra Umbra node flags for every server, and a column for each server's own. They're checked before anything starts; flags Umbra Fleet sets itself, like `--port` or `--data`, are refused with the setting to use instead.
 - Key backups are encrypted with your passphrase (scrypt and AES-256-GCM) and never written to history.
 - Amounts are always confirmed before staking or unstaking. Automatic staking happens once per deployment setting, so coins you unstake are not staked again.
 

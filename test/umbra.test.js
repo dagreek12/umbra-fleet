@@ -88,3 +88,8 @@ test('stopping the other copy first', async (t) => {
   await assert.rejects(c.umbraStopKeyUsers('umb1k', a.id), /n2 could not be stopped: stopping this validator now could stop the network. Nothing was installed/);
 });
 test('stop with every Umbra service', () => { assert.deepEqual(U.argv({ type: 'umbra', action: 'stop', allServices: true }, { id: 'a' }), ['stop', '--all-services']); assert.deepEqual(U.argv({ type: 'umbra', action: 'stop' }, { id: 'a' }), ['stop']); });
+test('custom node flags', () => { const j = (n, c = {}) => U.argv({ action: 'deploy', common: c, nodes: { a: n } }, { id: 'a', name: 'NY2' });
+  const x = (a) => a[a.indexOf('--extra') + 1];
+  assert.equal(x(j({})), ''); assert.equal(x(j({ flags: ' --verify-threads  2 ' }, { extra: '--archive' })), '--archive --verify-threads 2');
+  assert.throws(() => j({ flags: '--port 9000' }), /NY2: --port is set by Umbra Fleet. Use the P2P port setting instead/); assert.throws(() => j({ flags: '--api-host=0.0.0.0' }), /the API column/);
+  assert.throws(() => j({ flags: '--x $(reboot)' }), /only letters/); assert.throws(() => j({ flags: 'verify' }), /start with --/); assert.throws(() => j({}, { extra: '--seeds a' }), /every server: --seeds/); });

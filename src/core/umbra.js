@@ -4,7 +4,18 @@ const fs = require('fs'); const path = require('path'); const zlib = require('zl
 const { q } = require('./args');
 const DIR = path.join(__dirname, '..', 'server');
 const COMMON = { repo: 'dagreek12/Umbra', channel: 'auto', auto: false, region: '', cover: 'off', email: '', extra: '', switchUser: true, adminKey: '', watch: true };
-const NODE = { webhost: false, domain: '', staking: false, stake: '2000', region: '', api: false, apiLocal: true, apiPort: '8787' };
+const NODE = { webhost: false, domain: '', staking: false, stake: '2000', region: '', api: false, apiLocal: true, apiPort: '8787', flags: '' };
+// Flags Umbra Fleet sets on the node itself, and the setting that controls each instead.
+const OWN_FLAGS = { '--data': 'the wallet folder', '--genesis': 'the network', '--genesis-hash': 'the network', '--port': 'the P2P port setting', '--passphrase-file': 'the wallet', '--api-port': 'the API column', '--api-host': 'the API column', '--metrics-port': 'Umbra Fleet', '--cover': 'Cover traffic', '--seeds': 'the network', '--region': 'Region', '--vpn-server': 'the Webhost column', '--ws-listen': 'the Webhost column', '--ws-path': 'the Webhost column', '--public-url': 'the Webhost column' };
+function apiPort(v, name = 'this server') { const p = String(v ?? '').trim() || '8787'; if (!/^\d{4,5}$/.test(p) || +p < 1024 || +p > 65535) throw new Error(`The API port for ${name} must be a number from 1024 to 65535, not "${p}"`); if (['7447', '7443', '9464', '51820'].includes(p)) throw new Error(`Port ${p} is used by the node itself. Choose another API port for ${name}, such as 8080`); return p; }
+// Extra node flags, as typed: plain words only (they go into a systemd service line).
+function nodeFlags(text, where) {
+  const t = String(text || '').trim().replace(/\s+/g, ' '); if (!t) return '';
+  if (!/^[A-Za-z0-9 ./:,=_-]*$/.test(t)) throw new Error(`${where}: only letters, digits and . / : , = _ - can be used in node flags`);
+  if (!t.startsWith('-')) throw new Error(`${where}: node flags start with --, like --verify-threads 2`);
+  for (const w of t.split(' ')) { const k = w.split('=')[0]; if (OWN_FLAGS[k]) throw new Error(`${where}: ${k} is set by Umbra Fleet. Use ${OWN_FLAGS[k]} instead.`); }
+  return t;
+}
 const ACTIONS = { deploy: 'Deploy', upgrade: 'Upgrade', restart: 'Restart', start: 'Start', stop: 'Stop', stake: 'Stake', unstake: 'Unstake', unjail: 'Rejoin after jail', 'register-webhost': 'Register webhost', logs: 'Log', remove: 'Remove' };
 let packed = null;
 // The server tools travel inside the command, so a server needs nothing beforehand.
@@ -34,8 +45,8 @@ function argv(job, host) {
     if (n.staking) { out.push('--stake', n.stake === 'all' ? 'all' : amount(n.stake)); if (n.stake === 'all' && job.stakeAgain) out.push('--stake-again'); }
     const domain = n.webhost ? cleanDomain(n.domain) : ''; if (domain && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) throw new Error(`"${String(n.domain).trim()}" isn’t a domain name. Write it like node1.example.com`); out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
     // The node's API: Umbra Fleet always reads it on this server; this decides the port and whether the internet can reach it.
-    if (n.api) { const p = String(n.apiPort ?? '').trim() || '8787'; if (!/^\d{4,5}$/.test(p) || +p < 1024 || +p > 65535) throw new Error(`The API port for this server must be a number from 1024 to 65535, not "${p}"`); if (['7447', '7443', '9464', '51820'].includes(p)) throw new Error(`Port ${p} is used by the node itself. Choose another API port, such as 8080`); out.push('--api', 'on', '--api-port', p, n.apiLocal === false ? '--api-public' : '--api-local'); } else out.push('--api', 'off');
-    const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
+    if (n.api) { const p = apiPort(n.apiPort, host.name); out.push('--api', 'on', '--api-port', p, n.apiLocal === false ? '--api-public' : '--api-local'); } else out.push('--api', 'off');
+    const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); const extra = [nodeFlags(c.extra, 'Node flags for every server'), nodeFlags(n.flags, `Node flags for ${host.name || 'this server'}`)].filter(Boolean).join(' '); out.push('--extra', extra); // empty clears flags from an earlier deploy
     if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
     return out;
   }
@@ -69,4 +80,4 @@ function problems(s, all = [], opt = {}) {
   if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up']);
   return out.sort((a, b) => b[0] - a[0]);
 }
-module.exports = { cleanDomain, COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };
+module.exports = { cleanDomain, nodeFlags, apiPort, COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };

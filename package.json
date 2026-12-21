@@ -1,7 +1,7 @@
 {
   "name": "umbra-fleet",
   "productName": "Umbra Fleet",
-  "version": "2.3.18",
+  "version": "2.3.19",
   "description": "Deploy, upgrade and watch Umbra nodes over SSH",
   "author": {
     "name": "dagreek12",
