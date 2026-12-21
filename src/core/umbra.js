@@ -43,7 +43,7 @@ function argv(job, host) {
   if (a === 'status') return ['status'];
   if (a === 'logs') return ['logs', '200'];
   if (!ACTIONS[a] && a !== 'wallet-export' && a !== 'wallet-import' && a !== 'signing') throw new Error('Unknown action');
-  return [a, ...(a === 'signing' ? [job.address] : []), ...(job.force ? ['--force'] : []), ...(a === 'wallet-import' && job.replace ? ['--replace'] : [])];
+  return [a, ...(a === 'signing' ? [job.address] : []), ...(job.force ? ['--force'] : []), ...(a === 'stop' && job.allServices ? ['--all-services'] : []), ...(a === 'wallet-import' && job.replace ? ['--replace'] : [])];
 }
 const command = (job, host) => (job.action === 'status' ? STATUS : `${tools()}exec /usr/local/sbin/umbra-fleet ${argv(job, host).map(q).join(' ')}`);
 function parseStatus(text) { const l = text.split('\n').find((x) => x.startsWith('FLEETSTATUS ')); if (!l) return null; try { return JSON.parse(l.slice(12)); } catch { return null; } }

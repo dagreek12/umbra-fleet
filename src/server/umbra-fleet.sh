@@ -612,7 +612,13 @@ case "$cmd" in
   status) agent status;;
   logs) need_root; journalctl -u "$UNIT" -n "${1:-100}" --no-pager -o short-iso;;
   restart) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; systemctl enable -q "$UNIT"; systemctl restart "$UNIT"; timers; agent health 180 || die "the node did not come back. Look at its log."; say "Restarted";;
-  stop) need_root; lock; load; deployed; ready; halt_ok "${1:-}"; agent collect >/dev/null 2>&1 || true; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true; say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
+  stop)
+    # --all-services: also turn off any other Umbra node on this server (started by hand, by Umbra's
+    # own scripts or another service), so nothing here can sign with the wallet again.
+    f='' all=no; for a in "$@"; do case "$a" in --force) f=--force;; --all-services) all=yes;; *) die "unknown flag $a";; esac; done
+    need_root; lock; load; deployed; ready; halt_ok "$f"; agent collect >/dev/null 2>&1 || true; systemctl disable -q --now "$UNIT"; systemctl disable -q --now umbra-fleet-upgrade.timer 2>/dev/null || true
+    if [ "$all" = yes ]; then o=$(foreign); if [ -n "$o" ]; then STOP_OLD=yes; old_nodes stop "$o"; else note "No other Umbra service runs here"; fi; fi
+    say "Stopped. A validator that stays stopped is jailed after a few minutes and loses 0.1% of its stake.";;
   start) need_root; lock; load; deployed; ready; systemctl enable -q --now "$UNIT"; timers; agent health 180 || die "the node did not start. Look at its log."; say "Started";;
   stake) need_root; lock; load; deployed; ready; amt=${1:-}; if [ "$amt" = all ]; then amt=$(agent spare) || die "there is nothing to stake beyond the 1 UMB kept for fees"; say "Staking $amt UMB"; fi; money "$amt"; stake_tx stake "$amt" || exit 1; STAKING=yes STAKE_DONE=$(date -u +%FT%TZ); save; agent collect || true;;
   unstake)

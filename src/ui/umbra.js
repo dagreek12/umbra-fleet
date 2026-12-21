@@ -84,14 +84,15 @@ async function installKey(address, hostId, replace) {
   let r; try { r = await call('umbraInstallKey', address, hostId, false, creds, replace); } catch (e) {
     // The checks that say the key is in use elsewhere can be overridden; the person decides.
     if (!/lose 5%|signed a block|waiting to be deployed|can’t be reached to check/.test(e.message)) throw e;
-    const users = await call('umbraKeyUsers', address, hostId); const reach = users.filter((x) => !x.unreachable); let stopFirst = reach.length > 0, anyway = false;
+    const users = await call('umbraKeyUsers', address, hostId); const reach = users.filter((x) => !x.unreachable); let stopFirst = reach.length > 0, allSvc = reach.length > 0, anyway = false;
     const ok = await dialog({ title: 'This wallet is in use elsewhere', narrow: true, ok: 'Install', okClass: 'danger', body: [h('p', null, e.message),
       reach.length > 0 && check(`Stop the node on ${listNames(reach.map((x) => x.name))} first`, true, (v) => { stopFirst = v; }),
+      reach.length > 0 && check(`Also turn off any other Umbra service there, so nothing can start this wallet again`, true, (v) => { allSvc = v; }),
       check('Install anyway', false, (v) => { anyway = v; }),
       h('p', { cls: 'warn' }, 'If two copies of this wallet sign at the same time, the validator is jailed and loses 5% of its stake. Only go ahead if every other copy is stopped for good, or is stopped first.')],
       onok: async () => {
         if (!anyway) throw new Error('Tick “Install anyway” to go ahead');
-        if (stopFirst && reach.length) { const pv2 = await call('preview', { type: 'umbra', action: 'stop', hostIds: reach.map((x) => x.id), sudo: { on: true, unlessRoot: true, useLogin: true } }); const c2 = await askSecrets(pv2.needs); if (!c2) throw new Error('Cancelled'); await call('umbraStopKeyUsers', address, hostId, c2); toast(`Stopped ${listNames(reach.map((x) => x.name))}`); }
+        if (stopFirst && reach.length) { const pv2 = await call('preview', { type: 'umbra', action: 'stop', hostIds: reach.map((x) => x.id), sudo: { on: true, unlessRoot: true, useLogin: true } }); const c2 = await askSecrets(pv2.needs); if (!c2) throw new Error('Cancelled'); await call('umbraStopKeyUsers', address, hostId, c2, stopFirst && allSvc); toast(`Stopped ${listNames(reach.map((x) => x.name))}`); }
         r = await call('umbraInstallKey', address, hostId, true, creds, replace, true);
       } });
     if (!ok) throw new Error('Nothing was installed');

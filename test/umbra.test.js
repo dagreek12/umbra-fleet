@@ -87,3 +87,4 @@ test('stopping the other copy first', async (t) => {
   c.quietRun = async (job) => [{ id: job.hostIds[0], state: 'failed', out: '', err: 'error: stopping this validator now could stop the network\n' }];
   await assert.rejects(c.umbraStopKeyUsers('umb1k', a.id), /n2 could not be stopped: stopping this validator now could stop the network. Nothing was installed/);
 });
+test('stop with every Umbra service', () => { assert.deepEqual(U.argv({ type: 'umbra', action: 'stop', allServices: true }, { id: 'a' }), ['stop', '--all-services']); assert.deepEqual(U.argv({ type: 'umbra', action: 'stop' }, { id: 'a' }), ['stop']); });

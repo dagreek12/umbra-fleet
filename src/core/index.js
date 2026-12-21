@@ -448,9 +448,9 @@ class Core extends EventEmitter {
   // The person's other nodes that run this wallet now.
   umbraKeyUsers(address, hostId) { return Object.entries(this.umbra).filter(([id, s]) => id !== hostId && s.address === address && (s.service?.active || s.unreachable)).map(([id, s]) => ({ id, name: this.db.hosts.find((h) => h.id === id)?.name || id, unreachable: !!s.unreachable })); }
   // Stops them, one by one, before the wallet goes on another server.
-  async umbraStopKeyUsers(address, hostId, creds) {
+  async umbraStopKeyUsers(address, hostId, creds, allServices) {
     const users = this.umbraKeyUsers(address, hostId).filter((u) => !u.unreachable);
-    for (const u of users) { const [r] = await this.quietRun({ type: 'umbra', action: 'stop', hostIds: [u.id], timeout: 300, okCodes: '0', sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); if (r.state !== 'ok') throw new Error(`${u.name} could not be stopped: ${(r.err || '').trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message}. Nothing was installed.`); }
+    for (const u of users) { const [r] = await this.quietRun({ type: 'umbra', action: 'stop', allServices: !!allServices, hostIds: [u.id], timeout: 300, okCodes: '0', sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); if (r.state !== 'ok') throw new Error(`${u.name} could not be stopped: ${(r.err || '').trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message}. Nothing was installed.`); }
     if (users.length) await this.umbraRefresh(users.map((u) => u.id)); return users.map((u) => u.name);
   }
   // override: the person has said to install even though the key looks in use elsewhere (their call: the
