@@ -34,7 +34,7 @@ function argv(job, host) {
     if (n.staking) { out.push('--stake', n.stake === 'all' ? 'all' : amount(n.stake)); if (n.stake === 'all' && job.stakeAgain) out.push('--stake-again'); }
     const domain = n.webhost ? cleanDomain(n.domain) : ''; if (domain && !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) throw new Error(`"${String(n.domain).trim()}" isn’t a domain name. Write it like node1.example.com`); out.push('--domain', domain); if (domain) { if (!c.email.trim()) throw new Error('A webhost with a domain needs your email address, for its certificate'); out.push('--email', c.email.trim()); }
     const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); if (c.extra.trim()) out.push('--extra', c.extra.trim());
-    if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.lab) out.push(...job.lab);
+    if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
     return out;
   }
   if (a === 'stake' || a === 'unstake') return [a, a === 'stake' && job.amount === 'all' ? 'all' : amount(job.amount)];

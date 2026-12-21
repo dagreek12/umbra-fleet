@@ -55,3 +55,8 @@ test('uploading the wallet a server already runs', async (t) => {
   assert.deepEqual(await c.umbraInstallKey(w.address, a.id, false), { done: true }); assert.deepEqual(asked, ['wallet-import'], 'its own signing is not a second copy');
   asked.length = 0; c.umbra[a.id].address = 'umb1else'; await assert.rejects(c.umbraInstallKey(w.address, a.id, false), /signed a block/); assert.deepEqual(asked, ['signing']);
 });
+test('deploys go on past a failed server; upgrades stop', async (t) => {
+  const c = fresh(t); const a = add(c, 'n1'); const b = add(c, 'n2'); c.db.umbra.common = { ...c.db.umbra.common, switchUser: false }; c.umbra[a.id] = { installed: true }; const jobs = []; c.startRun = (job) => { jobs.push(job); return { runId: 'r' }; };
+  await c.umbraRun('deploy', [a.id, b.id], { stopOld: true }); await c.umbraRun('upgrade', [a.id, b.id]);
+  assert.equal(jobs[0].strategy.stopAfter, undefined); assert.equal(jobs[0].strategy.concurrency, 1); assert.ok(U.argv(jobs[0], { id: a.id }).includes('--stop-old-node')); assert.equal(jobs[1].strategy.stopAfter, 1);
+});

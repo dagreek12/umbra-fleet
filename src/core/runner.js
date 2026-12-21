@@ -139,7 +139,7 @@ class BatchRun extends EventEmitter {
           const r = this.results.get(h.id);
           if (r.cancelled) continue;
           await this.one(h, r, index.get(h.id));
-          if (['failed', 'unreachable', 'timeout'].includes(r.state)) { this.failures++; if (queue.length + waves.slice(w + 1).flat().length && this.limitReached()) this.stop('Stopped after too many failures'); }
+          if (['failed', 'unreachable', 'timeout'].includes(r.state)) { this.failures++; if (queue.length + waves.slice(w + 1).flat().length && this.limitReached()) this.stop(+(this.job.strategy || {}).stopAfter === 1 ? 'Stopped because a server failed. The rest were not touched, so the same problem can’t reach them. Fix it, then run again for the rest.' : 'Stopped: as many servers failed as this run allows. The rest were not touched.'); }
         }
       };
       await Promise.all(Array.from({ length: Math.min(Math.max(1, +s.concurrency || 10), queue.length) }, worker));

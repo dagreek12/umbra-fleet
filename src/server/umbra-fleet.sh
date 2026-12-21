@@ -14,6 +14,7 @@
 #       --genesis FILE --genesis-hash HASH     another network than Umbra's mainnet
 #       --admin-key "ssh-... key"     who may sign in as the umbra user
 #       --take-over                   adopt a node that already runs here (moves its data folder)
+#       --stop-old-node               turn off a node already running here even if its stake can't be checked
 #   umbra-fleet upgrade [--check|--force]     build the newest version, switch to it, undo if it isn't healthy
 #   umbra-fleet status | logs | restart | stop | start
 #   umbra-fleet stake N|all | unstake N | unjail | register-webhost
@@ -158,23 +159,53 @@ foreign() {
     case "$(readlink "/proc/$p/exe" 2>/dev/null || true)" in *node*) echo "$p";; esac
   done
 }
+# The passphrase a running node was started with: from --passphrase-file, or UMBRA_PASSPHRASE in
+# its environment (written to a private file). Prints the file's path, or nothing.
+old_pass() { # PID
+  local p=$1 a=() i cwd f=''; cwd=$(readlink "/proc/$p/cwd"); mapfile -d '' -t a < "/proc/$p/cmdline"
+  for ((i = 0; i < ${#a[@]}; i++)); do [ "${a[i]}" != --passphrase-file ] || f=${a[i+1]}; done
+  if [ -n "$f" ]; then (cd "$cwd" && realpath "$f"); return 0; fi
+  if tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q '^UMBRA_PASSPHRASE='; then
+    f=$ETC/old-node-$p.pass; mkdir -p "$ETC"; (umask 077; tr '\0' '\n' < "/proc/$p/environ" | sed -n 's/^UMBRA_PASSPHRASE=//p' | head -1 > "$f"); echo "$f"
+  fi
+}
+# Its stake, asked of the network with Umbra's own wallet tool, run as the user that runs the node
+# (no API needed). Prints a number, or nothing if that can't be done.
+old_stake() { # PID DATA_DIR
+  local p=$1 d=$2 pf cwd who a=() i net='' t out
+  pf=$(old_pass "$p"); [ -n "$pf" ] && [ -r "$pf" ] && [ -f "$d/founder.keystore.json" ] || return 0
+  cwd=$(readlink "/proc/$p/cwd"); [ -f "$cwd/scripts/wallet.js" ] || return 0
+  who=$(ps -o user= -p "$p" | tr -d ' '); mapfile -d '' -t a < "/proc/$p/cmdline"
+  local gen='' seeds=''
+  for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --network) net=$(cd "$cwd" && realpath "${a[i+1]}");; --genesis) gen=$(cd "$cwd" && realpath "${a[i+1]}");; --seeds) seeds=${a[i+1]};; esac; done
+  t=$(mktemp -d); cp "$d/founder.keystore.json" "$t/"; cp "$pf" "$t/pass"
+  # The same network the node uses: its genesis and seeds.
+  if [ -z "$net" ] && [ -n "$gen" ] && [ -n "$seeds" ]; then GEN=$gen SEEDS_=$seeds "$NODE" -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({mode:"network",light:true,genesis:process.env.GEN,seeds:process.env.SEEDS_.split(",").filter(Boolean),listen:false}))' "$t/network.json"; net=$t/network.json; fi
+  chown -R "$who" "$t"; chmod 700 "$t"
+  out=$(cd "$cwd" && timeout 120 runuser -u "$who" -- env HOME="$t" "$NODE" scripts/wallet.js balance --data "$t" --passphrase-file "$t/pass" ${net:+--network "$net"} --json < /dev/null 2>/dev/null | tail -1 || true)
+  rm -rf "${t:?}"; case "$pf" in "$ETC"/old-node-*) rm -f "$pf";; esac
+  printf '%s' "$out" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s).staked;if(Number.isFinite(+v))console.log(+v)}catch{}})' 2>/dev/null || true
+}
 # Nodes this script didn't start, when a new one is deployed instead of taking them over.
 # Their data and wallets are left where they are.
 old_nodes() { # check|stop PIDS
   local p a=() i d api addr staked unit j list=$ETC/stopped-nodes.txt
   for p in $2; do
     [ -r "/proc/$p/cmdline" ] || continue
-    mapfile -d '' -t a < "/proc/$p/cmdline"; d='' api=8787
+    mapfile -d '' -t a < "/proc/$p/cmdline"; d='' api=''
     for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --data) d=${a[i+1]};; --api-port) api=${a[i+1]};; esac; done
     d=$(cd "$(readlink "/proc/$p/cwd")" 2>/dev/null && realpath "${d:-.}" 2>/dev/null || echo "$d")
     addr=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).address' "$d/founder.keystore.json" 2>/dev/null || true)
     if [ "$1" = check ]; then
-      [[ "$api" =~ ^[0-9]+$ ]] && [ -n "$addr" ] || continue
-      j=$(curl -fsS --max-time 10 "http://127.0.0.1:$api/api/address/$addr" 2>/dev/null || true)
+      [ -n "$addr" ] || continue
+      # Umbra's API is off unless the node was started with --api-port.
+      j=''; if [[ "$api" =~ ^[0-9]+$ ]]; then j=$(curl -fsS --max-time 10 "http://127.0.0.1:$api/api/address/$addr" 2>/dev/null || true); fi
       staked=$(printf '%s' "$j" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{let v;try{v=JSON.parse(s).staked}catch{}console.log(v!==undefined&&v!==null&&Number.isFinite(+v)?+v:"?")})' 2>/dev/null || echo '?')
+      [[ "$staked" =~ ^[0-9.e+-]+$ ]] || staked=$(old_stake "$p" "$d")
       [[ "$staked" =~ ^[0-9.e+-]+$ ]] || staked='?'
+      if [ "$staked" = '?' ] && [ "$STOP_OLD" = yes ]; then note "Whether the old node has coins staked couldn't be checked; it is turned off because you asked for that"; continue; fi
       # Not knowing is treated as staked: turning off a validator by mistake gets it jailed.
-      if [ "$staked" = '?' ]; then die "an Umbra node already runs here (wallet $addr, data in $d), and whether it has coins staked can't be checked: its API doesn't answer on port $api. Choose \"Take over\" to keep it, or stop it yourself, then deploy. Nothing was changed."; fi
+      if [ "$staked" = '?' ]; then die "an Umbra node already runs here (wallet $addr, data in $d), and whether it has coins staked can't be checked: it has no API and no passphrase file to ask with. Choose \"Take over\" to keep it and its wallet, or \"Turn it off anyway\" if it has nothing staked. Nothing was changed."; fi
       if [ "$staked" != 0 ]; then die "the Umbra node already running here (wallet $addr, data in $d) has $staked UMB staked. Choose \"Take over\" to keep it, or unstake it first. Nothing was changed."; fi
       continue
     fi
@@ -203,14 +234,17 @@ take_over() {
   [[ "$pid" =~ ^[0-9]+$ ]] || die "several Umbra nodes run on this server (processes: $(echo $1)). Umbra Fleet looks after one node per server, so none were touched."
   cwd=$(readlink "/proc/$pid/cwd"); mapfile -d '' -t a < "/proc/$pid/cmdline"
   for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in
-    --data) d=${a[i+1]};; --passphrase-file) pf=${a[i+1]};; --port) PORT=${a[i+1]};; --seeds) SEEDS=${a[i+1]};; --region) REGION=${a[i+1]};; --cover) COVER=${a[i+1]};; esac; done
-  [ -n "$d" ] && [ -n "$pf" ] || die "the running node gives no --data and --passphrase-file, so it can't be taken over"
-  d=$(cd "$cwd" && realpath "$d"); pf=$(cd "$cwd" && realpath "$pf"); [ -f "$d/founder.keystore.json" ] || die "no wallet was found in $d"
-  if [ "$d" != "$DATA" ] && [ -e "$DATA/founder.keystore.json" ]; then die "$DATA already holds another wallet"; fi
+    --data) d=${a[i+1]};; --port) PORT=${a[i+1]};; --seeds) SEEDS=${a[i+1]};; --region) REGION=${a[i+1]};; --cover) COVER=${a[i+1]};; esac; done
+  pf=$(old_pass "$pid")
+  [ -n "$d" ] || die "the running node gives no --data, so where its wallet is can't be told, and it can't be taken over"
+  [ -n "$pf" ] || die "the running node was started without --passphrase-file or UMBRA_PASSPHRASE (its passphrase was typed in), so Umbra Fleet can't run it. Restart it with --passphrase-file, then take it over."
+  d=$(cd "$cwd" && realpath "$d"); [ -f "$d/founder.keystore.json" ] || die "no wallet was found in $d"
+  # A wallet left in $DATA by a deploy that never finished is set aside; one that ran here is not touched.
+  if [ "$d" != "$DATA" ] && [ -e "$DATA/founder.keystore.json" ] && [ -f "$CONF" ]; then die "$DATA already holds another wallet"; fi
   say "Taking over the running node (data in $d)"
-  if [ "$pf" != "$ETC/passphrase" ]; then install -m 600 "$pf" "$ETC/passphrase"; fi
+  if [ "$pf" != "$ETC/passphrase" ]; then install -m 600 "$pf" "$ETC/passphrase"; fi; case "$pf" in "$ETC"/old-node-*) rm -f "$pf";; esac
   unit=$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ' || true)
-  case "$unit" in umbra*.service) systemctl disable --now "$unit" >/dev/null 2>&1 || true; note "Stopped and disabled $unit";; esac
+  case "$unit" in *.service) if [ "$unit" != "$UNIT.service" ]; then systemctl disable --now "$unit" >/dev/null 2>&1 || true; note "Stopped and disabled $unit"; fi;; esac
   kill "$pid" 2>/dev/null || true
   for i in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
   if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; sleep 1; fi
@@ -359,10 +393,10 @@ tidy() { # keep this version and the newest three
 
 # ---- commands
 deploy() {
-  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
+  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no STOP_OLD=no; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
   while [ $# -gt 0 ]; do
     case "$1" in
-      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --stake-again) again=yes;;
+      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --stop-old-node) STOP_OLD=yes;; --stake-again) again=yes;;
       --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in --domain) DOMAIN=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
