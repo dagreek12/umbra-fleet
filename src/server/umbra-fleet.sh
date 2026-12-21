@@ -131,7 +131,13 @@ build() {
   say "Building"
   (cd "$w/src" && "${quiet[@]}" bash scripts/build.sh --no-zip >/dev/null)
   out=$w/src/dist/umbra-node; [ -f "$out/scripts/node.js" ] || out=$w/src/app
-  (cd "$out" && "${quiet[@]}" npm install --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null)
+  # Umbra's two libraries from npm. npm can wait a very long time on a server whose IPv6 route is
+  # broken, so: IPv4 first, short network timeouts, and a limit on the whole step.
+  say "Installing Umbra's libraries from npm"
+  if ! (cd "$out" && timeout -k 10 600 "${quiet[@]}" NODE_OPTIONS=--dns-result-order=ipv4first npm_config_update_notifier=false npm_config_fetch_timeout=60000 npm_config_fetch_retries=4 npm_config_fetch_retry_maxtimeout=30000 \
+      npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error > "$w/npm.log" 2>&1); then
+    tail -5 "$w/npm.log" >&2; die "Umbra's libraries could not be downloaded from npm (registry.npmjs.org) within 10 minutes"
+  fi
   say "Testing the build (Umbra's own self-test)"
   if ! (cd "$out" && "${quiet[@]}" timeout 900 "$NODE" scripts/selftest.js > "$w/test.log" 2>&1); then tail -15 "$w/test.log" >&2; die "the self-test failed, so this version was not installed"; fi
   N_VER=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$out/package.json"); [[ "$N_VER" =~ ^[0-9A-Za-z.-]+$ ]] || die "unreadable version"
