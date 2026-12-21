@@ -445,15 +445,25 @@ class Core extends EventEmitter {
   // The user's own wallet file. Without a passphrase it is only recognised; with one it is made ready to install.
   async umbraOpenWallet(text, pass) { const k = keystore.check(text); if (pass === undefined) return { address: k.address }; await keystore.verify(k, String(pass)); this.openKeys = [{ address: k.address, keystore: k, passphrase: String(pass) }]; return { address: k.address }; }
   // Puts a key on a server, after making sure it isn't signing anywhere.
-  async umbraInstallKey(address, hostId, sure, creds, replace) {
+  // The person's other nodes that run this wallet now.
+  umbraKeyUsers(address, hostId) { return Object.entries(this.umbra).filter(([id, s]) => id !== hostId && s.address === address && (s.service?.active || s.unreachable)).map(([id, s]) => ({ id, name: this.db.hosts.find((h) => h.id === id)?.name || id, unreachable: !!s.unreachable })); }
+  // Stops them, one by one, before the wallet goes on another server.
+  async umbraStopKeyUsers(address, hostId, creds) {
+    const users = this.umbraKeyUsers(address, hostId).filter((u) => !u.unreachable);
+    for (const u of users) { const [r] = await this.quietRun({ type: 'umbra', action: 'stop', hostIds: [u.id], timeout: 300, okCodes: '0', sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); if (r.state !== 'ok') throw new Error(`${u.name} could not be stopped: ${(r.err || '').trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message}. Nothing was installed.`); }
+    if (users.length) await this.umbraRefresh(users.map((u) => u.id)); return users.map((u) => u.name);
+  }
+  // override: the person has said to install even though the key looks in use elsewhere (their call: the
+  // checks can be out of date, e.g. right after stopping the other copy).
+  async umbraInstallKey(address, hostId, sure, creds, replace, override) {
     const k = this.openKeys?.find((x) => x.address === address); if (!k) throw new Error('Open the key backup again'); await this.umbraRefresh(Object.keys(this.umbra).filter((id) => this.umbra[id].installed));
-    const user = Object.entries(this.umbra).find(([id, s]) => id !== hostId && s.address === address && (s.service?.active || s.unreachable)); if (user) throw new Error(`${this.db.hosts.find((h) => h.id === user[0])?.name} ${user[1].unreachable ? 'had this key and can’t be reached to check it has stopped' : 'is running with this key'}. Stop it there first: two copies signing lose 5% of the stake.`);
-    const waiting = this.db.hosts.find((h) => h.id !== hostId && this.db.umbra.nodes[h.id]?.wallet === address && !this.umbra[h.id]?.installed); if (waiting) throw new Error(`${waiting.name} already holds this wallet and is waiting to be deployed. One wallet can run on one server only. If that server is gone, delete it from your servers first.`);
+    const user = !override && Object.entries(this.umbra).find(([id, s]) => id !== hostId && s.address === address && (s.service?.active || s.unreachable)); if (user) throw new Error(`${this.db.hosts.find((h) => h.id === user[0])?.name} ${user[1].unreachable ? 'had this key and can’t be reached to check it has stopped' : 'is running with this key'}. Stop it there first: two copies signing lose 5% of the stake.`);
+    const waiting = !override && this.db.hosts.find((h) => h.id !== hostId && this.db.umbra.nodes[h.id]?.wallet === address && !this.umbra[h.id]?.installed); if (waiting) throw new Error(`${waiting.name} already holds this wallet and is waiting to be deployed. One wallet can run on one server only. If that server is gone, delete it from your servers first.`);
     // The same wallet again on the server that already runs it is not a second copy.
     const here = this.umbra[hostId]?.address === address;
-    const witness = here ? null : Object.entries(this.umbra).find(([, s]) => s.answering && !s.unreachable && s.address !== address)?.[0]; let known = here;
+    const witness = here || override ? null : Object.entries(this.umbra).find(([, s]) => s.answering && !s.unreachable && s.address !== address)?.[0]; let known = here;
     if (witness) { const [r] = await this.quietRun({ type: 'umbra', action: 'signing', address, hostIds: [witness], sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); if (/FLEETSIGNING yes/.test(r.out)) throw new Error('This key signed a block in the last minute or two, so it is running somewhere. Stop it there first: two copies signing lose 5% of the stake.'); known = /FLEETSIGNING no/.test(r.out); }
-    if (!known && !sure) return { unsure: true };
+    if (!known && !sure && !override) return { unsure: true };
     const [r] = await this.quietRun({ type: 'umbra', action: 'wallet-import', replace: !!replace, hostIds: [hostId], timeout: 600, sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds: { ...creds, stdin: JSON.stringify({ keystore: k.keystore, passphrase: k.passphrase }) } }); if (r.state !== 'ok') throw new Error(r.err.trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message); Object.assign(this.db.umbra.nodes[hostId] ||= {}, { backedUp: address, wallet: address }, replace && this.umbra[hostId]?.installed ? { staking: false } : {}); this.saveDb(); if (this.umbra[hostId]?.installed) await this.umbraRefresh([hostId]); this.tellUmbra(); return { done: true };
   }
   importFleetSsh() {
@@ -615,5 +625,5 @@ class Core extends EventEmitter {
   shutdown() { clearInterval(this.timer); for (const id of this.tunnels.keys()) this.stopTunnel(id); for (const r of this.runs.values()) r.cancel(); }
 }
 // The only methods the window may call.
-const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
+const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraKeyUsers', 'umbraStopKeyUsers', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
 module.exports = { Core, API, RISKY };

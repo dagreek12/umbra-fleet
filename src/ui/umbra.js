@@ -81,7 +81,21 @@ function webhostsPage() {
 async function backupKeys(ids) { const p = h('input', { type: 'password' }); const q2 = h('input', { type: 'password' }); const pv = await call('preview', { type: 'umbra', action: 'restart', hostIds: ids, sudo: { on: true, unlessRoot: true, useLogin: true } }); let r = null; if (!(await dialog({ title: `Back up ${plural(ids.length, 'key')}`, narrow: true, ok: 'Choose passphrase', body: [h('p', null, 'Saves each node’s wallet and its passphrase in one encrypted file. With it you can move a node to a new server. If a server is lost without it, the coins staked there are lost too.'), field('Passphrase', p, 'At least 8 characters. Nobody can recover it for you'), field('Passphrase again', q2)], onok: () => { if (p.value.length < 8) throw new Error('Use at least 8 characters'); if (p.value !== q2.value) throw new Error('The passphrases are different'); } }))) return; const creds = await askSecrets(pv.needs); if (!creds) return; r = await call('umbraBackup', ids, p.value, creds); if (!r) return; toast(`${plural(r.saved, 'key')} saved to ${r.file}`); if (r.bad.length) toast(r.bad.join('. '), true); }
 async function installKey(address, hostId, replace) {
   const pv = await call('preview', { type: 'umbra', action: 'restart', hostIds: [hostId], sudo: { on: true, unlessRoot: true, useLogin: true } }); const creds = await askSecrets(pv.needs); if (!creds) throw new Error('Cancelled');
-  let r = await call('umbraInstallKey', address, hostId, false, creds, replace);
+  let r; try { r = await call('umbraInstallKey', address, hostId, false, creds, replace); } catch (e) {
+    // The checks that say the key is in use elsewhere can be overridden; the person decides.
+    if (!/lose 5%|signed a block|waiting to be deployed|can’t be reached to check/.test(e.message)) throw e;
+    const users = await call('umbraKeyUsers', address, hostId); const reach = users.filter((x) => !x.unreachable); let stopFirst = reach.length > 0, anyway = false;
+    const ok = await dialog({ title: 'This wallet is in use elsewhere', narrow: true, ok: 'Install', okClass: 'danger', body: [h('p', null, e.message),
+      reach.length > 0 && check(`Stop the node on ${listNames(reach.map((x) => x.name))} first`, true, (v) => { stopFirst = v; }),
+      check('Install anyway', false, (v) => { anyway = v; }),
+      h('p', { cls: 'warn' }, 'If two copies of this wallet sign at the same time, the validator is jailed and loses 5% of its stake. Only go ahead if every other copy is stopped for good, or is stopped first.')],
+      onok: async () => {
+        if (!anyway) throw new Error('Tick “Install anyway” to go ahead');
+        if (stopFirst && reach.length) { const pv2 = await call('preview', { type: 'umbra', action: 'stop', hostIds: reach.map((x) => x.id), sudo: { on: true, unlessRoot: true, useLogin: true } }); const c2 = await askSecrets(pv2.needs); if (!c2) throw new Error('Cancelled'); await call('umbraStopKeyUsers', address, hostId, c2); toast(`Stopped ${listNames(reach.map((x) => x.name))}`); }
+        r = await call('umbraInstallKey', address, hostId, true, creds, replace, true);
+      } });
+    if (!ok) throw new Error('Nothing was installed');
+  }
   if (r.unsure) { if (!(await confirmBox('Is this wallet running anywhere else?', 'No other node of yours is running, so Umbra Fleet can’t check whether this wallet is still signing somewhere, such as another server or the Umbra app on a computer. Two copies signing at once lose 5% of the stake.', 'It runs nowhere else, install it'))) throw new Error('Nothing was installed'); r = await call('umbraInstallKey', address, hostId, true, creds, replace); }
   const n = S.deployNodes?.[hostId]; const was = S.umbra.status[hostId]?.installed; if (n) Object.assign(n, { backedUp: address, wallet: address }, replace && was ? { staking: false } : {}); S.umbra = await call('umbraState'); render();
   toast(replace && was ? 'The node now uses your wallet. Staking is off until you turn it on.' : 'The wallet is in place. Deploy that server next.');

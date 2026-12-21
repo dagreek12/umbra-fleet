@@ -72,3 +72,18 @@ test('one change at a time per server', async (t) => {
   await c.umbraRun('logs', [a.id]); await c.umbraRun('stop', [b.id]); assert.equal(jobs.length, 2);
   c.runs.get('r1').results.get(a.id).endedAt = Date.now(); await c.umbraRun('deploy', [a.id]); assert.equal(jobs.length, 3);
 });
+test('installing a key anyway', async (t) => {
+  const c = fresh(t); const a = add(c, 'n1'); const b = add(c, 'n2'); const w = walletFile('my pass phrase', 'c'); await c.umbraOpenWallet(JSON.stringify(w), 'my pass phrase'); c.umbraRefresh = async () => {};
+  c.umbra = { [b.id]: { installed: true, answering: true, address: w.address, service: { active: true } } }; const sent = []; c.quietRun = async (job) => { sent.push(job.action); return [{ id: job.hostIds[0], state: 'ok', out: 'FLEETSIGNING yes', err: '' }]; };
+  await assert.rejects(c.umbraInstallKey(w.address, a.id, false), /n2 is running with this key/); assert.deepEqual(sent, []);
+  assert.deepEqual(await c.umbraInstallKey(w.address, a.id, true, undefined, false, true), { done: true }); assert.deepEqual(sent, ['wallet-import'], 'no signing check when overridden');
+});
+test('stopping the other copy first', async (t) => {
+  const c = fresh(t); const a = add(c, 'n1'); const b = add(c, 'n2'); const d = add(c, 'n3'); c.umbraRefresh = async () => {};
+  c.umbra = { [b.id]: { installed: true, address: 'umb1k', service: { active: true } }, [d.id]: { installed: true, address: 'umb1k', unreachable: 'down' } };
+  assert.deepEqual(c.umbraKeyUsers('umb1k', a.id).map((x) => [x.name, x.unreachable]), [['n2', false], ['n3', true]]);
+  const sent = []; c.quietRun = async (job) => { sent.push([job.action, job.hostIds[0]]); return [{ id: job.hostIds[0], state: 'ok', out: '', err: '' }]; };
+  assert.deepEqual(await c.umbraStopKeyUsers('umb1k', a.id), ['n2']); assert.deepEqual(sent, [['stop', b.id]], 'only the reachable one, never the target');
+  c.quietRun = async (job) => [{ id: job.hostIds[0], state: 'failed', out: '', err: 'error: stopping this validator now could stop the network\n' }];
+  await assert.rejects(c.umbraStopKeyUsers('umb1k', a.id), /n2 could not be stopped: stopping this validator now could stop the network. Nothing was installed/);
+});
