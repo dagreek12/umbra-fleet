@@ -34,7 +34,43 @@ note() { echo "    $*" || true; }
 die() { echo "error: $*" >&2; exit 1; }
 trap 'echo "error: \"${BASH_COMMAND%%$'"'"'\n'"'"'*}\" failed (line $LINENO)" >&2' ERR
 need_root() { [ "$(id -u)" = 0 ] || die "run this as root (sudo umbra-fleet ...)"; }
-lock() { mkdir -p /run; exec 9>/run/umbra-fleet.lock; flock -w "${1:-900}" 9 || die "another umbra-fleet task is still running on this server"; }
+# The process holding the lock, from /proc/locks.
+# The process holding the lock: from /proc/locks, or (in a container, where its numbers can differ)
+# the oldest other process that has the lock file open.
+lock_holder() {
+  local i p f; i=$(stat -c %i /run/umbra-fleet.lock 2>/dev/null) || return 0
+  p=$(awk -v i=":$i\$" '$2 == "FLOCK" && $6 ~ i { print $5; exit }' /proc/locks)
+  if [ -n "$p" ] && [ -d "/proc/$p" ]; then echo "$p"; return 0; fi
+  for f in /proc/[0-9]*/fd/*; do
+    [ "$(readlink "$f" 2>/dev/null)" = /run/umbra-fleet.lock ] || continue
+    p=${f#/proc/}; p=${p%%/*}; [ "$p" != $$ ] && [ "$p" != "$BASHPID" ] || continue
+    echo "$p $(ps -o etimes= -p "$p" | tr -d ' ')"
+  done | sort -k2 -nr | head -1 | cut -d' ' -f1
+}
+# A task left behind when Umbra Fleet's connection went away (Stop, a closed laptop): nothing
+# started it on this server (no SSH session above it, not a systemd job, no terminal), and it isn't in
+# a step that must not be interrupted (those ignore hangups).
+orphan() {
+  local p=$1 q ign; [ -r "/proc/$p/status" ] || return 1
+  ign=$(awk '/^SigIgn/ { print $2 }' "/proc/$p/status"); (( (16#${ign:-0} & 1) == 0 )) || return 1
+  ! tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q '^INVOCATION_ID=' || return 1
+  [ "$(ps -o tty= -p "$p" | tr -d ' ')" = '?' ] || return 1
+  q=$p; while [ "${q:-1}" -gt 1 ]; do case "$(ps -o comm= -p "$q")" in sshd|sshd-session|sshd-auth) return 1;; esac; q=$(ps -o ppid= -p "$q" | tr -d ' '); done
+  return 0
+}
+lock() {
+  mkdir -p /run; exec 9>/run/umbra-fleet.lock; flock -n 9 && return 0
+  local p s what; p=$(lock_holder)
+  if [ -n "$p" ] && orphan "$p"; then
+    s=$(ps -o sid= -p "$p" | tr -d ' ')
+    say "Stopping an earlier Umbra Fleet task on this server whose connection was lost (process $p)"
+    if [ -n "$s" ] && [ "$s" -gt 1 ]; then pkill -TERM -s "$s" || true; flock -w 30 9 && return 0; pkill -KILL -s "$s" || true; fi
+    flock -w 15 9 && return 0
+  fi
+  what=''; if [ -n "$p" ]; then local q=$p c=''; while [ "${q:-1}" -gt 1 ] && [ -z "$c" ]; do c=$(ps -o args= -p "$q" | grep -oE 'umbra-fleet [a-z-]+' | head -1 | cut -d' ' -f2); q=$(ps -o ppid= -p "$q" | tr -d ' '); done; what="${c:-a task}, running for $(ps -o etime= -p "$p" | tr -d ' ')"; fi
+  say "Waiting for another Umbra Fleet task on this server to finish${what:+ ($what)}"
+  flock -w "${1:-900}" 9 || die "another umbra-fleet task is still running on this server${what:+ ($what)}"
+}
 get() { curl -fsSL --retry 3 --connect-timeout 15 --max-time "${3:-600}" "$1" -o "$2"; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 
@@ -138,7 +174,7 @@ build() {
       npm install --omit=dev --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error > "$w/npm.log" 2>&1); then
     tail -5 "$w/npm.log" >&2; die "Umbra's libraries could not be downloaded from npm (registry.npmjs.org) within 10 minutes"
   fi
-  say "Testing the build (Umbra's own self-test)"
+  say "Testing the build (Umbra's own self-test: a few minutes on a small server)"
   if ! (cd "$out" && "${quiet[@]}" timeout 900 "$NODE" scripts/selftest.js > "$w/test.log" 2>&1); then tail -15 "$w/test.log" >&2; die "the self-test failed, so this version was not installed"; fi
   N_VER=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$out/package.json"); [[ "$N_VER" =~ ^[0-9A-Za-z.-]+$ ]] || die "unreadable version"
   mkdir -p "$BASE/releases"; N_DIR=$BASE/releases/$N_VER-${N_COMMIT:0:12}
