@@ -105,6 +105,14 @@ async function todo([staking, stake, stakeDone, webhost, registered]) {
   else if (cmd === 'safe') process.exitCode = (await safe()) ? 0 : 1;
   else if (cmd === 'health') process.exitCode = (await health(+a[0] || 180, +a[1] || 0)) ? 0 : 1;
   else if (cmd === 'height') { const s = await api('/api/status'); console.log(Date.now() - s.tipTime < 120000 ? s.height : 0); }
+  else if (cmd === 'stuck') { // why a transaction of this wallet wasn't put in a block
+    let st, me; try { st = await api('/api/status'); me = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); } catch { console.log('This server’s node isn’t answering, so the reason can’t be checked. Start it, then try again.'); return; }
+    const age = Math.round((Date.now() - st.tipTime) / 1000); const peers = Array.isArray(st.peers) ? st.peers.length : +st.peers || 0;
+    if (age > 90) console.log(`The network hasn’t made a block for ${age >= 120 ? Math.round(age / 60) + ' minutes' : age + ' seconds'} (the last was #${st.height}). Nothing can be put in a block until enough validators are back online; jailed validators can only rejoin once blocks are made again.`);
+    else if (!peers) console.log(`This node has no peers right now (it is at block #${st.height}), so the transaction may not have reached the network. Check its firewall and log.`);
+    else if (+me.balance < 0.001) console.log(`The wallet holds ${me.balance} UMB, less than the 0.001 UMB fee.`);
+    else console.log(`The network is making blocks (#${st.height}, the last ${age} s ago) and this node has ${peers} peer${peers === 1 ? '' : 's'}. The transaction may still go in: look at the node again in a few minutes before repeating it, so it isn't done twice.`);
+  }
   else if (cmd === 'jail') { const x = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); console.log(x.jailedUntil == null ? 'free' : `${x.jailedUntil} ${x.height}`); }
   else if (cmd === 'staked') console.log((await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)).staked);
   else if (cmd === 'unstaked') { // is it safe to take this node's wallet away? A stopped node goes by what was last seen.

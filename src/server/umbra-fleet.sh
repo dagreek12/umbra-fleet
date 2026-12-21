@@ -83,7 +83,14 @@ run_user() { if [ "$WEBHOST" = yes ]; then echo root; else echo "$SVC"; fi; }
 # Runs a command as the user the node runs as.
 as_node() { local u; u=$(run_user); if [ "$u" = root ]; then env HOME="$DATA" "$@"; else runuser -u "$u" -- env HOME="$DATA" "$@"; fi; }
 agent() { [ -x "$NODE" ] && [ -f "$BASE/agent.js" ] || die "Umbra Fleet's own files are missing from $BASE. Deploy this server again to put them back."; "$NODE" "$BASE/agent.js" "$@"; }
-wallet() { (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$ETC/network.json" --passphrase-file "$ETC/passphrase" --json); }
+wallet() {
+  # Umbra's wallet tool gives up after two minutes without a block for the transaction: say why.
+  local rc=0 t; t=$(mktemp)
+  (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$ETC/network.json" --passphrase-file "$ETC/passphrase" --json) 2> "$t" || rc=$?
+  cat "$t" >&2
+  if [ "$rc" -ne 0 ] && grep -q 'transaction to be included' "$t"; then { printf 'note: '; agent stuck 2>/dev/null || true; } >&2; fi
+  rm -f "$t"; return "$rc"
+}
 
 # ---- pieces of a deployment
 packages() {
