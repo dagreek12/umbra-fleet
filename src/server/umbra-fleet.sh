@@ -188,7 +188,17 @@ build() {
       fs.writeFileSync(f, s); console.log("    Umbra\u2019s self-test step 15 runs with the test chain\u2019s clock (its real-clock check fails on slower servers; a fix to the test, not to Umbra)");' "$out/scripts/selftest.js"
   fi
   say "Testing the build (Umbra's own self-test: a few minutes on a small server)"
-  if ! (cd "$out" && "${quiet[@]}" timeout 900 "$NODE" scripts/selftest.js > "$w/test.log" 2>&1); then tail -15 "$w/test.log" >&2; die "the self-test failed, so this version was not installed"; fi
+  local t0=$SECONDS rc=0 mem
+  (cd "$out" && "${quiet[@]}" timeout -k 10 900 "$NODE" scripts/selftest.js > "$w/test.log" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    tail -15 "$w/test.log" >&2
+    mem="$(free -m | awk '/^Mem:/ { m = $2 } /^Swap:/ { s = $2 } END { print m " MB of memory and " s " MB of swap" }')"
+    # A killed program writes no error of its own, so say what stopped it.
+    if [ "$rc" -eq 124 ]; then die "the self-test didn't finish within 15 minutes, so this version was not installed. The server is too slow or too busy ($(nproc) CPU, $mem)."; fi
+    if [ "$rc" -ge 128 ] && { journalctl -k --since "-30 min" --no-pager 2>/dev/null; dmesg 2>/dev/null | tail -200; } | grep -qiE 'out of memory|oom-kill|Killed process'; then die "the server ran out of memory during the self-test ($mem), so this version was not installed. Add swap or memory, then deploy again."; fi
+    if [ "$rc" -ge 128 ]; then die "the self-test was stopped by signal $((rc - 128)) after $((SECONDS - t0)) seconds, without an error of its own, so this version was not installed ($mem)."; fi
+    die "the self-test failed after $((SECONDS - t0)) seconds, so this version was not installed"
+  fi
   N_VER=$("$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).version' "$out/package.json"); [[ "$N_VER" =~ ^[0-9A-Za-z.-]+$ ]] || die "unreadable version"
   mkdir -p "$BASE/releases"; N_DIR=$BASE/releases/$N_VER-${N_COMMIT:0:12}
   if [ -e "$N_DIR" ]; then N_DIR=$N_DIR.$(date +%s); fi
@@ -275,14 +285,17 @@ old_nodes() { # check|stop PIDS
 }
 # Building Umbra needs more memory than the smallest servers have.
 swap() {
-  [ "$(awk '/^MemTotal/{print $2}' /proc/meminfo)" -lt 1900000 ] || return 0
-  [ -z "$(swapon --noheadings 2>/dev/null)" ] || return 0
-  [ "$(df -Pk / | awk 'NR==2{print $4}')" -gt 6000000 ] || return 0
-  [ ! -e /swapfile ] || return 0
-  say "Adding 2 GB of swap, because this server has little memory"
-  if ! { fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none; }; then rm -f /swapfile; note "Swap could not be added"; return 0; fi
-  chmod 600 /swapfile; mkswap /swapfile >/dev/null && swapon /swapfile || { swapoff /swapfile 2>/dev/null; rm -f /swapfile; note "Swap could not be added"; return 0; }
-  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  # Memory and swap together should reach about 3 GB; small servers often have none or too little.
+  local mem sw free f=/swapfile g
+  mem=$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo); sw=$(awk '/^SwapTotal/ { print int($2 / 1024) }' /proc/meminfo)
+  [ $((mem + sw)) -lt 2900 ] || return 0
+  g=$(( (3072 - mem - sw + 1023) / 1024 )); [ "$g" -ge 1 ] || g=1; [ "$g" -le 3 ] || g=3
+  free=$(df -Pm / | awk 'NR == 2 { print $4 }'); [ "$free" -gt $((g * 1024 + 3500)) ] || { note "This server has little memory ($mem MB) and too little free disk to add swap"; return 0; }
+  [ ! -e "$f" ] || f=/swapfile-umbra; [ ! -e "$f" ] || return 0
+  say "Adding $g GB of swap, because this server has $mem MB of memory and $sw MB of swap"
+  if ! { fallocate -l "${g}G" "$f" 2>/dev/null || dd if=/dev/zero of="$f" bs=1M count=$((g * 1024)) status=none; }; then rm -f "$f"; note "Swap could not be added"; return 0; fi
+  chmod 600 "$f"; mkswap "$f" >/dev/null && swapon "$f" || { swapoff "$f" 2>/dev/null; rm -f "$f"; note "Swap could not be added"; return 0; }
+  grep -q "^$f " /etc/fstab || echo "$f none swap sw 0 0" >> /etc/fstab
 }
 take_over() {
   local pid=$1 cwd a=() i d='' pf='' unit
@@ -514,7 +527,7 @@ upgrade() {
   if ! due && [ "$mode" != --force ]; then
     if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; return 0
   fi
-  node_runtime; build
+  node_runtime; swap; build
   # A node that was stopped on purpose stays stopped: the new version is used when it is started.
   if ! systemctl is-active -q "$UNIT"; then point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT BAD=''; save; tidy; say "Umbra $N_VER is installed. The node is stopped and stays stopped; it runs $N_VER when you start it."; return 0; fi
   agent safe || die "restarting this validator now could stop the network. The upgrade will be tried again later."
