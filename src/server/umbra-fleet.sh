@@ -85,13 +85,15 @@ run_user() { if [ "$WEBHOST" = yes ]; then echo root; else echo "$SVC"; fi; }
 as_node() { local u; u=$(run_user); if [ "$u" = root ]; then env HOME="$DATA" "$@"; else runuser -u "$u" -- env HOME="$DATA" "$@"; fi; }
 agent() { [ -x "$NODE" ] && [ -f "$BASE/agent.js" ] || die "Umbra Fleet's own files are missing from $BASE. Deploy this server again to put them back."; "$NODE" "$BASE/agent.js" "$@"; }
 wallet() {
+  # The other seeds stay in the list: Umbra's node takes 24 peers at most and turns away any more,
+  # its own server's wallet included, so on a busy network the wallet often has to go elsewhere.
   # Umbra's wallet tool gives up after two minutes without a block for the transaction: say why.
   # The wallet first verifies the chain itself, within 90 seconds. It starts from a checkpoint this
   # server's own node gives (that node has verified every block) and talks to that node first, so it
   # only checks the newest blocks and doesn't depend on reaching the seeds.
   local rc=0 t cp net=$ETC/network.json; t=$(mktemp)
   cp=$(agent checkpoint 2>/dev/null || true)
-  if "$NODE" -e 'const f=require("fs"),[,a,b,p,o]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(o?[]:(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:")))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" ${cp:+only} 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
+  if "$NODE" -e 'const f=require("fs"),[,a,b,p]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:"))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
   (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$net" --passphrase-file "$ETC/passphrase" ${cp:+--checkpoint "$cp"} --json) 2> "$t" || rc=$?
   cat "$t" >&2
   if [ "$rc" -ne 0 ] && grep -q 'verifying the chain' "$t"; then echo "note: the wallet started from ${cp:+block ${cp%%:*}, given by this server's node}${cp:-the last block it had checked, as this server's node gave no starting point (is it answering on port $API_PORT?)}; the node is at block $(agent height 2>/dev/null || echo '?')" >&2; fi
