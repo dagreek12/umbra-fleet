@@ -47,7 +47,7 @@ function argv(job, host) {
     // The node's API: Umbra Fleet always reads it on this server; this decides the port and whether the internet can reach it.
     if (n.api) { const p = apiPort(n.apiPort, host.name); out.push('--api', 'on', '--api-port', p, n.apiLocal === false ? '--api-public' : '--api-local'); } else out.push('--api', 'off');
     const region = (n.region || c.region || '').trim().toUpperCase(); out.push('--region', region); const extra = [nodeFlags(c.extra, 'Node flags for every server'), nodeFlags(n.flags, `Node flags for ${host.name || 'this server'}`)].filter(Boolean).join(' '); out.push('--extra', extra); // empty clears flags from an earlier deploy
-    if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
+    if (c.adminKey) out.push('--admin-key', c.adminKey); if (job.takeOver) out.push('--take-over'); if (job.fresh) out.push('--fresh'); if (job.stopOld) out.push('--stop-old-node'); if (job.lab) out.push(...job.lab);
     return out;
   }
   if (a === 'stake' || a === 'unstake') return [a, job.amount === 'all' ? 'all' : amount(job.amount)];

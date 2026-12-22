@@ -15,6 +15,7 @@
 #       --admin-key "ssh-... key"     who may sign in as the umbra user
 #       --take-over                   adopt a node that already runs here (moves its data folder)
 #       --stop-old-node               turn off a node already running here even if its stake can't be checked
+#       --fresh                       reinstall from scratch: Node.js, Umbra and the chain data; the wallet stays
 #   umbra-fleet upgrade [--check|--force]     build the newest version, switch to it, undo if it isn't healthy
 #   umbra-fleet status | logs | restart | stop | start
 #   umbra-fleet stake N|all | unstake N | unjail | register-webhost
@@ -309,6 +310,17 @@ swap() {
   chmod 600 "$f"; mkswap "$f" >/dev/null && swapon "$f" || { swapoff "$f" 2>/dev/null; rm -f "$f"; note "Swap could not be added"; return 0; }
   grep -q "^$f " /etc/fstab || echo "$f none swap sw 0 0" >> /etc/fstab
 }
+# A reinstall: the node's folder starts empty except for what belongs to the wallet. The old
+# folder is kept beside it until the new node runs.
+fresh_data() {
+  local f; FRESH_OLD=$DATA.before-reinstall-$(date +%s)
+  mv "$DATA" "$FRESH_OLD"; mkdir -p "$DATA"; chmod 700 "$DATA"
+  for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json node-key.json wallets; do
+    if [ -e "$FRESH_OLD/$f" ]; then cp -a "$FRESH_OLD/$f" "$DATA/"; fi
+  done
+  [ -f "$DATA/founder.keystore.json" ] || note "There was no wallet here; a new one is made"
+  say "The chain data starts over; the wallet $(address 2>/dev/null || echo '') is kept"
+}
 take_over() {
   local pid=$1 cwd a=() i d='' pf='' unit
   [[ "$pid" =~ ^[0-9]+$ ]] || die "several Umbra nodes run on this server (processes: $(echo $1)). Umbra Fleet looks after one node per server, so none were touched."
@@ -476,10 +488,10 @@ tidy() { # keep this version and the newest three
 
 # ---- commands
 deploy() {
-  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no STOP_OLD=no; OLD_API_PORT=''; if [ "$API_ON" = yes ] && [ "$API_LOCAL" = no ]; then OLD_API_PORT=$API_PORT; fi; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
+  need_root; lock; load; ADMIN_KEY='' GENESIS_FILE='' TAKE=no STOP_OLD=no FRESH=no FRESH_OLD=''; OLD_API_PORT=''; if [ "$API_ON" = yes ] && [ "$API_LOCAL" = no ]; then OLD_API_PORT=$API_PORT; fi; local again=no was_running=no pids previous old_domain=$DOMAIN old_stake=$STAKE old_web=$WEBHOST has
   while [ $# -gt 0 ]; do
     case "$1" in
-      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --api-local) API_LOCAL=yes;; --api-public) API_LOCAL=no;; --stop-old-node) STOP_OLD=yes;; --stake-again) again=yes;;
+      --webhost) WEBHOST=yes;; --no-webhost) WEBHOST=no;; --staking) STAKING=yes;; --no-staking) STAKING=no;; --auto-upgrade) AUTO=yes;; --no-auto-upgrade) AUTO=no;; --take-over) TAKE=yes;; --fresh) FRESH=yes;; --api-local) API_LOCAL=yes;; --api-public) API_LOCAL=no;; --stop-old-node) STOP_OLD=yes;; --stake-again) again=yes;;
       --domain|--email|--stake|--slot|--channel|--repo|--region|--cover|--port|--seeds|--extra|--genesis|--genesis-hash|--admin-key|--api|--api-port)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in --domain) DOMAIN=$2;; --api) API_ON=$2;; --api-port) API_PORT=$2;; --email) EMAIL=$2;; --stake) STAKE=$2;; --slot) SLOT=$2;; --channel) CHANNEL=$2;; --repo) REPO=$2;; --region) REGION=$2;; --cover) COVER=$2;; --port) PORT=$2;; --seeds) SEEDS=$2;; --extra) EXTRA=$2;; --genesis) GENESIS_FILE=$2;; --genesis-hash) GENESIS_HASH=$2;; --admin-key) ADMIN_KEY=$2;; esac; shift;;
@@ -507,6 +519,8 @@ deploy() {
   [ "$(df -Pk /opt | awk 'NR==2{print $4}')" -gt 3000000 ] || die "less than 3 GB is free on this server"
   [ "$(awk '/^MemTotal/{print $2}' /proc/meminfo)" -gt 900000 ] || note "This server has under 1 GB of memory. Umbra asks for 1 to 2 GB."
   pids=$(foreign)
+  # From scratch: Node.js and Umbra are installed again (the chain data follows further down).
+  if [ "$FRESH" = yes ]; then say "Reinstalling from scratch; the wallet is kept"; rm -rf "${BASE:?}/node"; F_VER=$VERSION F_COM=$COMMIT VERSION='' COMMIT='' BAD=''; fi
   packages; clock; mkdir -p "$BASE" "$ETC" "$STATE"; service_user; node_runtime; swap
   # A node that is already here is turned off and a new one set up, unless it is taken over.
   # One with coins staked is left alone: stopping it would get it jailed.
@@ -519,17 +533,21 @@ deploy() {
   if [ -n "$pids" ]; then if [ $TAKE = yes ]; then take_over "$pids"; else old_nodes stop "$pids"; fi; fi
   admin_user
   genesis "$N_DIR/mainnet-genesis.json"
-  previous=$(readlink -f "$CUR" 2>/dev/null || true); local pver=$VERSION pcom=$COMMIT
+  previous=$(readlink -f "$CUR" 2>/dev/null || true); local pver=$VERSION pcom=$COMMIT; if [ "$FRESH" = yes ]; then pver=$F_VER pcom=$F_COM; fi
   website
   if [ $was_running = yes ]; then systemctl stop "$UNIT"; fi
+  if [ "$FRESH" = yes ] && [ -d "$DATA" ]; then fresh_data; fi
   point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; make_wallet; units; save
   say "Starting the node"; systemctl restart "$UNIT"; firewall
   if ! agent health 180; then
     journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
+    # A reinstall that doesn't come up gets its old chain data back.
+    if [ -n "$FRESH_OLD" ]; then systemctl stop "$UNIT" 2>/dev/null || true; rm -rf "${DATA:?}"; mv "$FRESH_OLD" "$DATA"; note "The old chain data was put back"; fi
     if [ $was_running = yes ] && [ -n "$previous" ] && [ "$previous" != "$N_DIR" ]; then point_at "$previous"; VERSION=$pver COMMIT=$pcom BAD=$N_VER; save; systemctl restart "$UNIT"; die "the node did not come up on $N_VER, so $pver was put back"; fi
     die "the node did not come up. Its last messages are above."
   fi
   timers; tidy; agent collect || true
+  if [ -n "$FRESH_OLD" ]; then rm -rf "${FRESH_OLD:?}"; note "The old chain data was deleted; the node downloads the chain again from the network, which can take a while"; fi
   say "Done: Umbra $VERSION is running"; note "Wallet address: $(address)"
   has=$(agent staked 2>/dev/null || echo 0)
   if [ "$STAKING" = yes ] && awk "BEGIN{exit !($has > 0)}" && [ "$STAKE" != all ]; then note "It has $has UMB staked already."
