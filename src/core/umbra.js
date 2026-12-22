@@ -60,6 +60,8 @@ const command = (job, host) => (job.action === 'status' ? STATUS : `${tools()}ex
 function parseStatus(text) { const l = text.split('\n').find((x) => x.startsWith('FLEETSTATUS ')); if (!l) return null; try { return JSON.parse(l.slice(12)); } catch { return null; } }
 
 // Everything that needs a person, worst first: [level, text]. Level 2 is urgent.
+// Whether version a (like 1.4.3) comes before b; false when a isn't a version.
+const older = (a, b) => { const x = String(a || '').split('.').map(Number), y = b.split('.').map(Number); if (x.length < 3 || !x.every(Number.isFinite)) return false; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i]; return false; };
 function problems(s, all = [], opt = {}) {
   const out = []; const now = Date.now(); if (!s || !s.installed) return s?.other ? [[1, 'A node runs here that Umbra Fleet didn’t install']] : out; const c = s.conf || {};
   if (s.unreachable) out.push([2, `Can't be reached: ${s.unreachable}`]);
@@ -77,6 +79,8 @@ function problems(s, all = [], opt = {}) {
   if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push(ch.spendable >= need ? [1, funded(), !s.answering ? 'start' : w.stalled ? 'stalled' : w.peers === 0 ? 'restart' : w.triedAt && w.next > Date.now() && w.error ? 'stake' : undefined] : [1, `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`, 'copy-address']);
   if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push((ch.staked || 0) < s.webhostMin ? [1, `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now`, 'stake'] : [1, 'Not registered as a webhost yet', 'register']);
   if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer', 'deploy']); else if (!s.site.valid) out.push([1, s.site.problem, 'deploy']); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`, 'deploy']); }
+  // umbra-5 stopped after block 59587; only 1.4.4 and later know the recovery that follows it.
+  if (s.chainId === 'umbra-5' && older(c.VERSION, '1.4.4')) out.push([2, `Umbra ${c.VERSION} can’t follow umbra-5 past block 59,587. Every node needs 1.4.4 or later for the network’s recovery`, 'upgrade']);
   if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon', 'upgrade']);
   if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`, 'upgrade']); else if (s.upgradeFailed) out.push([1, s.upgradeError ? `The last automatic upgrade failed: ${s.upgradeError}` : 'The last automatic upgrade did not finish. Run Upgrade to see why', 'upgrade']);
   if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up', 'backup']);

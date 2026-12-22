@@ -85,8 +85,13 @@ as_node() { local u; u=$(run_user); if [ "$u" = root ]; then env HOME="$DATA" "$
 agent() { [ -x "$NODE" ] && [ -f "$BASE/agent.js" ] || die "Umbra Fleet's own files are missing from $BASE. Deploy this server again to put them back."; "$NODE" "$BASE/agent.js" "$@"; }
 wallet() {
   # Umbra's wallet tool gives up after two minutes without a block for the transaction: say why.
-  local rc=0 t; t=$(mktemp)
-  (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$ETC/network.json" --passphrase-file "$ETC/passphrase" --json) 2> "$t" || rc=$?
+  # The wallet first verifies the chain itself, within 90 seconds. It starts from a checkpoint this
+  # server's own node gives (that node has verified every block) and talks to that node first, so it
+  # only checks the newest blocks and doesn't depend on reaching the seeds.
+  local rc=0 t cp net=$ETC/network.json; t=$(mktemp)
+  cp=$(agent checkpoint 2>/dev/null || true)
+  if "$NODE" -e 'const f=require("fs"),[,a,b,p]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:"))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
+  (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$net" --passphrase-file "$ETC/passphrase" ${cp:+--checkpoint "$cp"} --json) 2> "$t" || rc=$?
   cat "$t" >&2
   if [ "$rc" -ne 0 ] && grep -q 'transaction to be included' "$t"; then { printf 'note: '; agent stuck 2>/dev/null || true; } >&2; fi
   rm -f "$t"; return "$rc"
