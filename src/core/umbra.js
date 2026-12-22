@@ -72,11 +72,13 @@ function problems(s, all = [], opt = {}) {
   const ch = s.chain || {};
   if (ch.jailedUntil != null) out.push([2, s.height >= ch.jailedUntil ? 'Jailed. It can rejoin now' : `Jailed until block ${ch.jailedUntil.toLocaleString()}`]); else if (ch.validator?.missedThisWindow > 25) out.push([1, `Missed ${ch.validator.missedThisWindow} blocks in this window of 100`]);
   const need = c.STAKE === 'all' ? (+s.minStake || 2000) + 1 : +c.STAKE + 0.01;
-  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= need ? 'Funded. Staking starts within a minute or two' : `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
+  const w = s.stakeWait || {}; const at = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const funded = () => (!s.answering ? 'Funded. It stakes once the node runs again' : w.stalled ? `Funded, but the network hasn’t made a block for ${w.stalled} min, so nothing can be staked until it does` : w.peers === 0 ? 'Funded, but the node has no peers, so it can’t stake yet' : w.triedAt && w.next > Date.now() && w.error ? `Staking failed at ${at(w.triedAt)}: ${w.error}. It tries again by itself at ${at(w.next)}, or use Stake to try now` : 'Funded. Staking starts within a minute or two');
+  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= need ? funded() : `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
   if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push([1, (ch.staked || 0) < s.webhostMin ? `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now` : 'Not registered as a webhost yet']);
   if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer']); else if (!s.site.valid) out.push([1, s.site.problem]); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`]); }
   if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon']);
-  if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`]); else if (s.upgradeFailed) out.push([1, 'The last automatic upgrade did not finish']);
+  if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`]); else if (s.upgradeFailed) out.push([1, s.upgradeError ? `The last automatic upgrade failed: ${s.upgradeError}` : 'The last automatic upgrade did not finish. Run Upgrade to see why']);
   if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up']);
   return out.sort((a, b) => b[0] - a[0]);
 }

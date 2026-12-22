@@ -93,3 +93,8 @@ test('custom node flags', () => { const j = (n, c = {}) => U.argv({ action: 'dep
   assert.equal(x(j({})), ''); assert.equal(x(j({ flags: ' --verify-threads  2 ' }, { extra: '--archive' })), '--archive --verify-threads 2');
   assert.throws(() => j({ flags: '--port 9000' }), /NY2: --port is set by Umbra Fleet. Use the P2P port setting instead/); assert.throws(() => j({ flags: '--api-host=0.0.0.0' }), /the API column/);
   assert.throws(() => j({ flags: '--x $(reboot)' }), /only letters/); assert.throws(() => j({ flags: 'verify' }), /start with --/); assert.throws(() => j({}, { extra: '--seeds a' }), /every server: --seeds/); });
+test('what holds up staking', () => { const p = (w, extra = {}) => U.problems({ installed: true, answering: true, address: 'umb1x', conf: { STAKING: 'yes', STAKE_DONE: '', STAKE: '2000' }, chain: { spendable: 12000, staked: 0 }, stakeWait: w, ...extra }, [], { backedUp: 'umb1x' }).map((x) => x[1]).join(' | ');
+  assert.match(p({ stalled: 7, peers: 3 }), /network hasn’t made a block for 7 min/); assert.match(p({ stalled: 0, peers: 0 }), /no peers/);
+  assert.match(p({ stalled: 0, peers: 3, triedAt: Date.now() - 60000, next: Date.now() + 1740000, error: 'timed out for the transaction to be included' }), /Staking failed at .*: timed out .* tries again by itself at/);
+  assert.match(p({ stalled: 0, peers: 3 }), /Staking starts within a minute/); assert.match(p({}, { answering: false }), /once the node runs again/);
+  assert.match(U.problems({ installed: true, answering: true, conf: { AUTO: 'yes' }, chain: {}, upgradeFailed: true, upgradeError: 'the self-test failed' }, [], {}).map((x) => x[1]).join(), /automatic upgrade failed: the self-test failed/); });

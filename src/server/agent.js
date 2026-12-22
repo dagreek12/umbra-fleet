@@ -42,7 +42,18 @@ async function collect() {
   if (c.WEBHOST === 'yes' && c.DOMAIN && now - (s.siteAt || 0) > 600000) { s.site = await site(c.DOMAIN); s.siteAt = now; }
   for (const k of Object.keys(s.days).sort().slice(0, -90)) delete s.days[k];
   for (const k of Object.keys(s.payouts).sort((a, b) => a - b).slice(0, -2500)) delete s.payouts[k];
+  // Why the last automatic upgrade failed (the journal needs root, which collect has).
+  const up = Object.fromEntries(sh('systemctl', ['show', 'umbra-fleet-upgrade.service', '-p', 'Result']).split('\n').map((l) => l.split(/=(.*)/s)));
+  s.upgradeError = up.Result && up.Result !== 'success' ? (sh('journalctl', ['-u', 'umbra-fleet-upgrade.service', '-n', '80', '--no-pager', '-o', 'cat']).split('\n').filter((l) => /^error: /.test(l)).pop() || '').replace(/^error: /, '').slice(0, 300) : '';
   fs.writeFileSync(STATE + '.tmp', JSON.stringify(s), { mode: 0o644 }); fs.renameSync(STATE + '.tmp', STATE); return s;
+}
+// While staking is due but hasn't happened: what is holding it up (the same tests tend uses).
+function stakeWait(c, live) {
+  if (c.STAKING !== 'yes' || c.STAKE_DONE) return null; let at = 0, out = '';
+  try { at = fs.statSync(path.join(DIR, 'last-stake')).mtimeMs; out = fs.readFileSync(path.join(DIR, 'last-stake'), 'utf8'); } catch { /* never tried */ }
+  const age = live?.tipTime ? Date.now() - live.tipTime : 0; const peers = live ? (Array.isArray(live.peers) ? live.peers.length : +live.peers || 0) : null;
+  const err = out.trim().split('\n').filter((l) => /error|fail|timed out/i.test(l)).pop() || '';
+  return { stalled: age > 120000 ? Math.round(age / 60000) : 0, peers, triedAt: at, next: at ? at + 1800000 : 0, error: err.replace(/^(error|note): /, '').slice(0, 240) };
 }
 async function status() {
   const c = conf(); if (!c) return { installed: false }; const s = readJson(STATE, {}); let live = null; let error = '';
@@ -50,7 +61,7 @@ async function status() {
   const n = live || s.network || {}; const reward = n.params ? (+n.params.blockReward * (n.service?.stakingPercent ?? 60)) / 100 : 1.2; const pays = Object.entries(s.payouts || {}).sort((a, b) => b[0] - a[0]);
   const up = Object.fromEntries(sh('systemctl', ['show', 'umbra-fleet-upgrade.service', '-p', 'Result,ExecMainExitTimestamp']).split('\n').map((l) => l.split(/=(.*)/s)));
   return { installed: true, now: Date.now(), conf: c, service: service(), answering: !!live, error, address: s.address, height: n.height, tipTime: n.tipTime, peers: live ? n.peers : 0, chainId: n.chainId, genesisOk: !live || live.genesisHash === c.GENESIS_HASH, validators: n.validators, totalStaked: n.totalStaked, pool: n.service, minStake: n.params?.minStake, unbondingBlocks: n.params?.unbondingBlocks, chain: s.chain || null, blocks: s.proposed || 0, rewardPerBlock: reward,
-    total: s.total, days: Object.fromEntries(Object.entries(s.days || {}).sort().slice(-30)), earned: s.earned || 0, lastPayout: pays[0] ? { period: +pays[0][0], umb: pays[0][1][0], customers: pays[0][1][1], at: pays[0][1][2] } : null, vpnClients: s.vpnClients || 0, site: s.site || null, webhostMin: s.webhostMin, updateNeeded: !!s.updateNeeded, store: s.store, memory: s.memory, collected: s.seen || null, firstSeen: s.firstSeen, upgradeFailed: c.AUTO === 'yes' && !!up.ExecMainExitTimestamp && up.Result !== 'success' };
+    total: s.total, days: Object.fromEntries(Object.entries(s.days || {}).sort().slice(-30)), earned: s.earned || 0, lastPayout: pays[0] ? { period: +pays[0][0], umb: pays[0][1][0], customers: pays[0][1][1], at: pays[0][1][2] } : null, vpnClients: s.vpnClients || 0, site: s.site || null, webhostMin: s.webhostMin, updateNeeded: !!s.updateNeeded, store: s.store, memory: s.memory, collected: s.seen || null, firstSeen: s.firstSeen, upgradeFailed: c.AUTO === 'yes' && !!up.ExecMainExitTimestamp && up.Result !== 'success', upgradeError: s.upgradeError || '', stakeWait: stakeWait(c, live) };
 }
 // Addresses that signed any of the last few blocks. One block alone can miss slower signers.
 async function signers(height, blocks) { const out = new Set(); for (let h = height; h > Math.max(0, height - blocks); h--) try { for (const a of (await api(`/api/block/${h}`)).signers) out.add(a); } catch { /* pruned */ } return out; }
