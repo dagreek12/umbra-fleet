@@ -56,19 +56,19 @@ orphan() {
   ign=$(awk '/^SigIgn/ { print $2 }' "/proc/$p/status"); (( (16#${ign:-0} & 1) == 0 )) || return 1
   ! tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -q '^INVOCATION_ID=' || return 1
   [ "$(ps -o tty= -p "$p" | tr -d ' ')" = '?' ] || return 1
-  q=$p; while [ "${q:-1}" -gt 1 ]; do case "$(ps -o comm= -p "$q")" in sshd|sshd-session|sshd-auth) return 1;; esac; q=$(ps -o ppid= -p "$q" | tr -d ' '); done
+  q=$p; while [ "${q:-1}" -gt 1 ]; do case "$(ps -o comm= -p "$q" 2>/dev/null || true)" in sshd|sshd-session|sshd-auth) return 1;; esac; q=$(ps -o ppid= -p "$q" 2>/dev/null | tr -d ' ' || true); done
   return 0
 }
 lock() {
   mkdir -p /run; exec 9>/run/umbra-fleet.lock; flock -n 9 && return 0
   local p s what; p=$(lock_holder)
   if [ -n "$p" ] && orphan "$p"; then
-    s=$(ps -o sid= -p "$p" | tr -d ' ')
+    s=$(ps -o sid= -p "$p" 2>/dev/null | tr -d ' ' || true)
     say "Stopping an earlier Umbra Fleet task on this server whose connection was lost (process $p)"
     if [ -n "$s" ] && [ "$s" -gt 1 ]; then pkill -TERM -s "$s" || true; flock -w 30 9 && return 0; pkill -KILL -s "$s" || true; fi
     flock -w 15 9 && return 0
   fi
-  what=''; if [ -n "$p" ]; then local q=$p c=''; while [ "${q:-1}" -gt 1 ] && [ -z "$c" ]; do c=$(ps -o args= -p "$q" | grep -oE 'umbra-fleet [a-z-]+' | head -1 | cut -d' ' -f2); q=$(ps -o ppid= -p "$q" | tr -d ' '); done; what="${c:-a task}, running for $(ps -o etime= -p "$p" | tr -d ' ')"; fi
+  what=''; if [ -n "$p" ]; then local q=$p c=''; while [ "${q:-1}" -gt 1 ] && [ -z "$c" ]; do c=$( { ps -o args= -p "$q" | grep -oE 'umbra-fleet [a-z-]+' | head -1 | cut -d' ' -f2; } 2>/dev/null || true); q=$( { ps -o ppid= -p "$q" | tr -d ' '; } 2>/dev/null || true); done; what="${c:-a task}, running for $(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ' || true)"; fi
   say "Waiting for another Umbra Fleet task on this server to finish${what:+ ($what)}"
   flock -w "${1:-900}" 9 || die "another umbra-fleet task is still running on this server${what:+ ($what)}"
 }
@@ -91,9 +91,10 @@ wallet() {
   # only checks the newest blocks and doesn't depend on reaching the seeds.
   local rc=0 t cp net=$ETC/network.json; t=$(mktemp)
   cp=$(agent checkpoint 2>/dev/null || true)
-  if "$NODE" -e 'const f=require("fs"),[,a,b,p]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:"))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
+  if "$NODE" -e 'const f=require("fs"),[,a,b,p,o]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(o?[]:(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:")))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" ${cp:+only} 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
   (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$net" --passphrase-file "$ETC/passphrase" ${cp:+--checkpoint "$cp"} --json) 2> "$t" || rc=$?
   cat "$t" >&2
+  if [ "$rc" -ne 0 ] && grep -q 'verifying the chain' "$t"; then echo "note: the wallet started from ${cp:+block ${cp%%:*}, given by this server's node}${cp:-the last block it had checked, as this server's node gave no starting point (is it answering on port $API_PORT?)}; the node is at block $(agent height 2>/dev/null || echo '?')" >&2; fi
   if [ "$rc" -ne 0 ] && grep -q 'transaction to be included' "$t"; then { printf 'note: '; agent stuck 2>/dev/null || true; } >&2; fi
   rm -f "$t"; return "$rc"
 }
@@ -253,7 +254,7 @@ old_stake() { # PID DATA_DIR
   local p=$1 d=$2 pf cwd who a=() i net='' t out
   pf=$(old_pass "$p"); [ -n "$pf" ] && [ -r "$pf" ] && [ -f "$d/founder.keystore.json" ] || return 0
   cwd=$(readlink "/proc/$p/cwd"); [ -f "$cwd/scripts/wallet.js" ] || return 0
-  who=$(ps -o user= -p "$p" | tr -d ' '); mapfile -d '' -t a < "/proc/$p/cmdline"
+  who=$(ps -o user= -p "$p" 2>/dev/null | tr -d ' ' || true); mapfile -d '' -t a < "/proc/$p/cmdline"
   local gen='' seeds=''
   for ((i = 0; i < ${#a[@]}; i++)); do case "${a[i]}" in --network) net=$(cd "$cwd" && realpath "${a[i+1]}");; --genesis) gen=$(cd "$cwd" && realpath "${a[i+1]}");; --seeds) seeds=${a[i+1]};; esac; done
   t=$(mktemp -d); cp "$d/founder.keystore.json" "$t/"; cp "$pf" "$t/pass"

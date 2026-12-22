@@ -124,7 +124,15 @@ async function todo([staking, stake, stakeDone, webhost, registered]) {
     else if (+me.balance < 0.001) console.log(`The wallet holds ${me.balance} UMB, less than the 0.001 UMB fee.`);
     else console.log(`The network is making blocks (#${st.height}, the last ${age} s ago) and this node has ${peers} peer${peers === 1 ? '' : 's'}. The transaction may still go in: look at the node again in a few minutes before repeating it, so it isn't done twice.`);
   }
-  else if (cmd === 'checkpoint') { const c = await api('/api/checkpoint'); if (!/^\d+:[0-9a-f]{64}$/.test(c.checkpoint || '')) process.exitCode = 1; else console.log(c.checkpoint); }
+  else if (cmd === 'checkpoint') {
+    // A block just behind this node's newest, so the wallet starts where the node is and has almost nothing
+    // to check. (The node's own checkpoints come only every 1,000 blocks, and a node that has just started
+    // from scratch has none.) Its saved checkpoint is the fallback.
+    const ok = (x) => /^\d+:[0-9a-f]{64}$/.test(x || ''); let out = '';
+    try { const st = await api('/api/status'); const h = Number(st.height) - 2; if (h > 0) { const b = await api('/api/block/' + h); if (b && b.height === h) out = h + ':' + b.hash; } } catch {}
+    if (!ok(out)) { try { out = (await api('/api/checkpoint')).checkpoint; } catch {} }
+    if (ok(out)) console.log(out); else process.exitCode = 1;
+  }
   else if (cmd === 'jail') { const x = await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`); console.log(x.jailedUntil == null ? 'free' : `${x.jailedUntil} ${x.height}`); }
   else if (cmd === 'staked') console.log((await api(`/api/address/${readJson(path.join(DATA, 'founder.keystore.json'), {}).address}`)).staked);
   else if (cmd === 'unstaked') { // is it safe to take this node's wallet away? A stopped node goes by what was last seen.
