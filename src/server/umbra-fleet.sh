@@ -96,7 +96,11 @@ wallet() {
   if "$NODE" -e 'const f=require("fs"),[,a,b,p]=process.argv;const n=JSON.parse(f.readFileSync(a,"utf8"));n.seeds=["127.0.0.1:"+p,...(n.seeds||[]).filter((s)=>!String(s).startsWith("127.0.0.1:"))];f.writeFileSync(b,JSON.stringify(n),{mode:0o644})' "$ETC/network.json" "$ETC/wallet-network.json" "$PORT" 2>/dev/null; then chmod 644 "$ETC/wallet-network.json"; net=$ETC/wallet-network.json; fi
   (cd "$CUR" && as_node env ${TEST_CRYPTO:+UMBRA_TEST_CRYPTO=1} "$NODE" scripts/wallet.js "$@" --data "$DATA" --network "$net" --passphrase-file "$ETC/passphrase" ${cp:+--checkpoint "$cp"} --json) 2> "$t" || rc=$?
   cat "$t" >&2
-  if [ "$rc" -ne 0 ] && grep -q 'verifying the chain' "$t"; then echo "note: the wallet started from ${cp:+block ${cp%%:*}, given by this server's node}${cp:-the last block it had checked, as this server's node gave no starting point (is it answering on port $API_PORT?)}; the node is at block $(agent height 2>/dev/null || echo '?')" >&2; fi
+  if [ "$rc" -ne 0 ] && grep -q 'verifying the chain' "$t"; then
+    local from="the last block it had checked, as the node here gave no starting point (is its API answering on port $API_PORT?)"
+    if [ -n "$cp" ]; then from="block ${cp%%:*}, given by the node here"; fi
+    echo "note: the wallet started from $from; the node here is at block $(agent height 2>/dev/null || echo '?')" >&2
+  fi
   if [ "$rc" -ne 0 ] && grep -q 'transaction to be included' "$t"; then { printf 'note: '; agent stuck 2>/dev/null || true; } >&2; fi
   rm -f "$t"; return "$rc"
 }
