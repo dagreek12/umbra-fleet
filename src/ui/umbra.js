@@ -11,7 +11,24 @@ const short = (a) => h('button', { type: 'button', cls: 'copy mono', title: `${a
 // message then says how long is left (and the node rejoins by itself after that anyway).
 const jailed = (id) => S.umbra.status[id]?.installed && S.umbra.status[id]?.chain?.jailedUntil != null;
 const unjailBtn = (ids, cls = '') => { const j = ids.filter(jailed); return btn(j.length > 1 ? `Unjail ${j.length} nodes` : 'Unjail', () => umbraDo('unjail', j), cls, { disabled: !j.length, title: j.length ? 'Rejoin the validators after a downtime jail' : 'None of these nodes is jailed' }); };
-const issues = (s, id) => { const a = s.unreachable && adviceFor(s.unreachable, id); return [(s.problems || []).map(([l, t]) => h('div', { cls: l === 2 ? 'bad' : 'warn' }, t)), id && jailed(id) && unjailBtn([id], 'quiet'), a && btn('What to do', () => dialog({ title: 'What to do', narrow: true, ok: '', cancel: 'Close', body: adviceBox(a, { ids: [id], retry: async (ids) => { S.umbra = await call('umbraRefresh', ids); render(); } }) }), 'quiet')]; };
+// The fix for a problem, as a button beside it.
+function fixBtn(f, id, s) {
+  const one = [id]; const name = S.db.hosts.find((x) => x.id === id)?.name || 'this server';
+  switch (f) {
+    case 'start': return btn('Start', () => umbraDo('start', one), 'quiet');
+    case 'restart': return btn('Restart', () => umbraDo('restart', one), 'quiet');
+    case 'stop-dup': return btn('Stop this one', () => umbraDo('stop', one, {}, ['Stop this copy?', `${name} stops, and stays stopped after a reboot. The other server keeps signing with this key.`, 'Stop it', true]), 'quiet');
+    case 'stake': return btn('Stake now', () => (s.conf?.STAKE === 'all' ? umbraDo('stake', one, { amount: 'all' }) : money('stake', one)), 'quiet');
+    case 'register': return btn('Register', () => umbraDo('register-webhost', one), 'quiet');
+    case 'upgrade': return btn('Upgrade', () => umbraDo('upgrade', one), 'quiet');
+    case 'backup': return btn('Back up key', () => backupKeys(one), 'quiet');
+    case 'deploy': return btn('Deploy again', () => { S.deploySel = new Set(one); go('deploy'); }, 'quiet');
+    case 'copy-address': return s.address && btn('Copy wallet address', () => navigator.clipboard.writeText(s.address).then(() => toast('Address copied: send the coins to it')), 'quiet');
+    case 'stalled': return btn('Start my stopped nodes', () => { const down = Object.entries(S.umbra.status).filter(([, x]) => x.installed && !x.unreachable && !x.service?.active).map(([k]) => k); if (!down.length) return dialog({ title: 'The network isn’t making blocks', narrow: true, ok: '', cancel: 'Close', body: [h('p', null, 'All of your nodes that Umbra Fleet can reach are running, so the missing validators are elsewhere: servers that can’t be reached, or nodes outside Umbra Fleet.'), h('p', null, 'Blocks resume once validators holding over two thirds of the stake are online and signing. Jailed validators can only rejoin after that.')] }); return umbraDo('start', down, {}, ['Start your stopped nodes?', `${plural(down.length, 'node')} ${down.length === 1 ? 'is' : 'are'} stopped. Validators make the blocks, so starting them can get the network going again.`, 'Start them', false]); }, 'quiet');
+  }
+  return null;
+}
+const issues = (s, id) => { const a = s.unreachable && adviceFor(s.unreachable, id); return [(s.problems || []).map(([l, t, f]) => h('div', { cls: (l === 2 ? 'bad' : 'warn') + ' issue' }, t, f && id && fixBtn(f, id, s))), id && jailed(id) && unjailBtn([id], 'quiet'), a && btn('What to do', () => dialog({ title: 'What to do', narrow: true, ok: '', cancel: 'Close', body: adviceBox(a, { ids: [id], retry: async (ids) => { S.umbra = await call('umbraRefresh', ids); render(); } }) }), 'quiet')]; };
 const figure = (value, label, sub) => h('div', { cls: 'figure' }, h('strong', null, value), h('span', null, label), sub && h('small', { cls: 'soft' }, sub));
 async function umbraCheck(ids) { if (checking) return; checking = true; drawUmbra?.(); try { S.umbra = await call('umbraRefresh', ids); } finally { checking = false; drawUmbra?.(); } }
 let drawUmbra = null;

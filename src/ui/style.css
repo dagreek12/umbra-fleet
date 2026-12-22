@@ -127,3 +127,4 @@ dialog.quick{margin-top:12vh;width:min(600px,94vw);border-radius:16px;overflow:h
 input.port{width:7em}
 .api-opts{display:grid;gap:4px;margin-top:6px}
 input.flags{width:12em}
+.issue .btn{margin-left:8px}

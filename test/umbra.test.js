@@ -98,3 +98,6 @@ test('what holds up staking', () => { const p = (w, extra = {}) => U.problems({ 
   assert.match(p({ stalled: 0, peers: 3, triedAt: Date.now() - 60000, next: Date.now() + 1740000, error: 'timed out for the transaction to be included' }), /Staking failed at .*: timed out .* tries again by itself at/);
   assert.match(p({ stalled: 0, peers: 3 }), /Staking starts within a minute/); assert.match(p({}, { answering: false }), /once the node runs again/);
   assert.match(U.problems({ installed: true, answering: true, conf: { AUTO: 'yes' }, chain: {}, upgradeFailed: true, upgradeError: 'the self-test failed' }, [], {}).map((x) => x[1]).join(), /automatic upgrade failed: the self-test failed/); });
+test('problems come with fixes', () => { const f = (s) => U.problems({ installed: true, address: 'umb1x', conf: {}, chain: {}, ...s }, [], {}).map((x) => x[2]);
+  assert.deepEqual(f({ service: { active: false } }).slice(0, 2), ['start', 'backup']); assert.ok(f({ service: { active: true }, answering: true, genesisOk: true, peers: 0 }).includes('restart'));
+  assert.ok(f({ service: { active: true }, answering: true, genesisOk: true, peers: 3, now: Date.now(), tipTime: Date.now() - 300000 }).includes('stalled')); assert.ok(f({ conf: { STAKING: 'yes', STAKE: '2000' }, chain: { spendable: 5, staked: 0 } }).includes('copy-address')); });

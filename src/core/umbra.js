@@ -63,10 +63,10 @@ function parseStatus(text) { const l = text.split('\n').find((x) => x.startsWith
 function problems(s, all = [], opt = {}) {
   const out = []; const now = Date.now(); if (!s || !s.installed) return s?.other ? [[1, 'A node runs here that Umbra Fleet didn’t install']] : out; const c = s.conf || {};
   if (s.unreachable) out.push([2, `Can't be reached: ${s.unreachable}`]);
-  if (s.address && all.filter((x) => x.address === s.address && x.service?.active && !x.unreachable).length > 1) out.push([2, 'Another server runs the same validator key. Stop one now: signing twice costs 5% of the stake']);
-  if (!s.service?.active) out.push([2, 'The node is not running']); else if (!s.answering) out.push([2, 'The node runs but doesn’t answer']); else {
-    if (!s.genesisOk) out.push([2, 'It is on a different network']);
-    if (!s.peers) out.push([2, 'Connected to no other node']); else if (s.now - s.tipTime > 120000) out.push([2, 'No new block for over 2 minutes']);
+  if (s.address && all.filter((x) => x.address === s.address && x.service?.active && !x.unreachable).length > 1) out.push([2, 'Another server runs the same validator key. Stop one now: signing twice costs 5% of the stake', 'stop-dup']);
+  if (!s.service?.active) out.push([2, 'The node is not running', 'start']); else if (!s.answering) out.push([2, 'The node runs but doesn’t answer', 'restart']); else {
+    if (!s.genesisOk) out.push([2, 'It is on a different network', 'deploy']);
+    if (!s.peers) out.push([2, 'Connected to no other node', 'restart']); else if (s.now - s.tipTime > 120000) out.push([2, 'No new block for over 2 minutes', 'stalled']);
     const top = Math.max(0, ...all.filter((x) => x.answering && x.chainId === s.chainId && !x.unreachable).map((x) => x.height - Math.max(0, ((x.now || now) - (s.now || now)) / 4000))); if (top - s.height > 30) out.push([1, `${Math.round(top - s.height)} blocks behind`]);
   }
   const ch = s.chain || {};
@@ -74,12 +74,12 @@ function problems(s, all = [], opt = {}) {
   const need = c.STAKE === 'all' ? (+s.minStake || 2000) + 1 : +c.STAKE + 0.01;
   const w = s.stakeWait || {}; const at = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const funded = () => (!s.answering ? 'Funded. It stakes once the node runs again' : w.stalled ? `Funded, but the network hasn’t made a block for ${w.stalled} min, so nothing can be staked until it does` : w.peers === 0 ? 'Funded, but the node has no peers, so it can’t stake yet' : w.triedAt && w.next > Date.now() && w.error ? `Staking failed at ${at(w.triedAt)}: ${w.error}. It tries again by itself at ${at(w.next)}, or use Stake to try now` : 'Funded. Staking starts within a minute or two');
-  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push([1, ch.spendable >= need ? funded() : `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`]);
-  if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push([1, (ch.staked || 0) < s.webhostMin ? `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now` : 'Not registered as a webhost yet']);
-  if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer']); else if (!s.site.valid) out.push([1, s.site.problem]); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`]); }
-  if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon']);
-  if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`]); else if (s.upgradeFailed) out.push([1, s.upgradeError ? `The last automatic upgrade failed: ${s.upgradeError}` : 'The last automatic upgrade did not finish. Run Upgrade to see why']);
-  if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up']);
+  if (c.STAKING === 'yes' && !c.STAKE_DONE && !ch.staked) out.push(ch.spendable >= need ? [1, funded(), !s.answering ? 'start' : w.stalled ? 'stalled' : w.peers === 0 ? 'restart' : w.triedAt && w.next > Date.now() && w.error ? 'stake' : undefined] : [1, `Waiting for ${c.STAKE === 'all' ? 'at least ' : ''}${(need - (ch.spendable || 0)).toLocaleString(undefined, { maximumFractionDigits: 2 })} UMB to stake`, 'copy-address']);
+  if (c.WEBHOST === 'yes' && !ch.webhost && s.webhostMin) out.push((ch.staked || 0) < s.webhostMin ? [1, `Not registered: webhosts need ${s.webhostMin.toLocaleString()} UMB staked on this network now`, 'stake'] : [1, 'Not registered as a webhost yet', 'register']);
+  if (c.WEBHOST === 'yes' && s.site) { if (!s.site.up) out.push([2, 'Its website does not answer', 'deploy']); else if (!s.site.valid) out.push([1, s.site.problem, 'deploy']); else if (s.site.days < 14) out.push([1, `Its certificate ends in ${s.site.days} days`, 'deploy']); }
+  if (s.updateNeeded) out.push([2, 'The network switches to rules this version doesn’t know. Upgrade soon', 'upgrade']);
+  if (c.BAD) out.push([1, `Upgrade to ${c.BAD.length > 20 ? c.BAD.slice(0, 12) : c.BAD} failed and was undone`, 'upgrade']); else if (s.upgradeFailed) out.push([1, s.upgradeError ? `The last automatic upgrade failed: ${s.upgradeError}` : 'The last automatic upgrade did not finish. Run Upgrade to see why', 'upgrade']);
+  if (s.address && opt.backedUp !== s.address) out.push([1, 'Its key is not backed up', 'backup']);
   return out.sort((a, b) => b[0] - a[0]);
 }
 module.exports = { cleanDomain, nodeFlags, apiPort, COMMON, NODE, ACTIONS, argv, command, parseStatus, problems, tools };
