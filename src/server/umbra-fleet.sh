@@ -549,7 +549,7 @@ deploy() {
     if [ $was_running = yes ] && [ -n "$previous" ] && [ "$previous" != "$N_DIR" ]; then point_at "$previous"; VERSION=$pver COMMIT=$pcom BAD=$N_VER; save; systemctl restart "$UNIT"; die "the node did not come up on $N_VER, so $pver was put back"; fi
     die "the node did not come up. Its last messages are above."
   fi
-  timers; tidy; agent collect || true
+  timers; tidy; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect || true
   if [ -n "$FRESH_OLD" ]; then rm -rf "${FRESH_OLD:?}"; note "The old chain data was deleted; the node downloads the chain again from the network, which can take a while"; fi
   say "Done: Umbra $VERSION is running"; note "Wallet address: $(address)"
   has=$(agent staked 2>/dev/null || echo 0)
@@ -565,7 +565,7 @@ upgrade() {
   local mode=${1:-} before prev pver pcom; newest
   if [ "$mode" = --check ]; then if due; then echo "Available: $T_WHAT (installed: $VERSION)"; else echo "Up to date: $VERSION"; fi; return 0; fi
   if ! due && [ "$mode" != --force ]; then
-    if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; return 0
+    if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect >/dev/null 2>&1 || true; return 0
   fi
   node_runtime; swap; build
   # A node that was stopped on purpose stays stopped: the new version is used when it is started.
@@ -575,7 +575,7 @@ upgrade() {
   # From here on a lost connection must not leave things half done.
   trap '' HUP PIPE
   say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; systemctl restart "$UNIT" || true
-  if agent health 180 "$before"; then BAD=''; save; tidy; agent collect || true; say "Done: Umbra $N_VER is running"; return 0; fi
+  if agent health 180 "$before"; then BAD=''; save; tidy; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect || true; say "Done: Umbra $N_VER is running"; return 0; fi
   say "Umbra $N_VER is not healthy here. Going back to $pver"; journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
   point_at "$prev"; if [ "$CHANNEL" = main ]; then BAD=$N_COMMIT; else BAD=$N_VER; fi; VERSION=$pver COMMIT=$pcom; save; systemctl restart "$UNIT"
   agent health 180 "$before" || die "the previous version isn't healthy either. Look at this server now."

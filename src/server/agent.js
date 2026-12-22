@@ -53,7 +53,7 @@ function stakeWait(c, live) {
   try { at = fs.statSync(path.join(DIR, 'last-stake')).mtimeMs; out = fs.readFileSync(path.join(DIR, 'last-stake'), 'utf8'); } catch { /* never tried */ }
   const age = live?.tipTime ? Date.now() - live.tipTime : 0; const peers = live ? (Array.isArray(live.peers) ? live.peers.length : +live.peers || 0) : null;
   const err = out.trim().split('\n').filter((l) => /error|fail|timed out/i.test(l)).pop() || '';
-  return { stalled: age > 120000 ? Math.round(age / 60000) : 0, peers, triedAt: at, next: at ? at + 1800000 : 0, error: err.replace(/^(error|note): /, '').slice(0, 240) };
+  return { stalled: age > 120000 ? Math.round(age / 60000) : 0, peers, triedAt: at, next: at ? at + 1800000 : 0, error: err.replace(/^(error|note): /, '').slice(0, 240), detail: (out.split('\n').filter((l) => /^note: the wallet /.test(l)).pop() || '').replace(/^note: /, '').slice(0, 300) };
 }
 async function status() {
   const c = conf(); if (!c) return { installed: false }; const s = readJson(STATE, {}); let live = null; let error = '';
