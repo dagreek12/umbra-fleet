@@ -22,17 +22,20 @@ const site = (domain) => new Promise((ok) => { const s = tls.connect({ host: '12
 
 async function collect() {
   fs.mkdirSync(DIR, { recursive: true }); const c = conf() || {}; const s = readJson(STATE, {}); const now = Date.now();
-  s.total ||= { linkIn: 0, linkOut: 0, vpnIn: 0, vpnOut: 0 }; s.last ||= {}; s.days ||= {}; s.payouts ||= {}; s.firstSeen ||= now;
+  s.total ||= { linkIn: 0, linkOut: 0, vpnIn: 0, vpnOut: 0 }; s.total.tunnel ||= 0; s.last ||= {}; s.days ||= {}; s.payouts ||= {}; s.firstSeen ||= now;
   const ks = readJson(path.join(DATA, 'founder.keystore.json'), null); if (ks?.address) { if (s.address && s.address !== ks.address) { s.days = {}; s.payouts = {}; s.proposed = undefined; } s.address = ks.address; }
-  const today = new Date(now).toISOString().slice(0, 10); const day = (d) => (s.days[d] ||= { blocks: 0, linkIn: 0, linkOut: 0, vpnIn: 0, vpnOut: 0, earned: 0, customers: 0 }); const t = day(today); const sv = service();
+  const today = new Date(now).toISOString().slice(0, 10); const day = (d) => (s.days[d] ||= { blocks: 0, linkIn: 0, linkOut: 0, vpnIn: 0, vpnOut: 0, tunnel: 0, earned: 0, customers: 0 }); const t = day(today); t.tunnel ||= 0; const sv = service();
   const count = (k, v) => { const was = s.last.pid === sv.pid && v >= (s.last[k] ?? 0) ? s.last[k] ?? 0 : 0; const d = Math.max(0, v - was); s.total[k] += d; t[k] += d; s.last[k] = v; };
   try {
     const st = await api('/api/status'); s.network = st; if (st.node) { count('linkIn', st.node.bytesIn); count('linkOut', st.node.bytesOut); }
-    count('vpnIn', iface('rx')); count('vpnOut', iface('tx')); s.last.pid = sv.pid;
+    count('vpnIn', iface('rx')); count('vpnOut', iface('tx'));
     if (s.address) { const a = await api(`/api/address/${s.address}`); delete a.txs; s.chain = a; if (a.validator) { if (s.proposed !== undefined && a.validator.proposed > s.proposed) t.blocks += a.validator.proposed - s.proposed; s.proposed = a.validator.proposed; } }
     s.seen = now;
   } catch (e) { s.apiError = e.message; s.apiErrorAt = now; }
-  try { const m = await get(METRICS, '/metrics'); const on = (f) => metric(m, 'umbra_upgrade_state', `feature="${f}"`) === 2; s.webhostMin = on('webhost-stake-2k') ? 2000 : on('webhost-stake-10k') ? 10000 : 100000; s.updateNeeded = metric(m, 'umbra_upgrade_unknown_locked_in') > 0; s.store = metric(m, 'umbra_store_bytes'); s.memory = metric(m, 'umbra_process_rss_bytes'); } catch { /* the API part above says it */ }
+  try { const m = await get(METRICS, '/metrics'); const on = (f) => metric(m, 'umbra_upgrade_state', `feature="${f}"`) === 2; s.webhostMin = on('webhost-stake-2k') ? 2000 : on('webhost-stake-10k') ? 10000 : 100000; s.updateNeeded = metric(m, 'umbra_upgrade_unknown_locked_in') > 0; s.store = metric(m, 'umbra_store_bytes'); s.memory = metric(m, 'umbra_process_rss_bytes');
+    // a webhost's chance tunnels (Umbra 1.4.8 and later): webhost pay comes from these as well as the VPN
+    const tb = metric(m, 'umbra_tunnel_hosted_bytes_total'); if (tb != null && Number.isFinite(tb)) count('tunnel', tb); const th = metric(m, 'umbra_tunnels_hosting'); s.tunnelClients = th != null && Number.isFinite(th) ? th : null; } catch { /* the API part above says it */ }
+  s.last.pid = sv.pid; // (after every count: a new process starts its counters at 0)
   // The node writes a line for each webhost payout. Counted by pay period, so reading one twice is harmless.
   for (const l of sh('journalctl', ['-u', UNIT, '-o', 'short-unix', '--no-pager', `--cursor-file=${path.join(DIR, 'cursor')}`]).split('\n')) {
     const m = /^(\d+)\.\d+ .*Webhost payout: you earned ([\d.]+(?:e-\d+)?) UMB for serving (\d+) customer\(s\) in period (\d+)/.exec(l); if (!m || s.payouts[m[4]]) continue;
@@ -61,7 +64,7 @@ async function status() {
   const n = live || s.network || {}; const reward = n.params ? (+n.params.blockReward * (n.service?.stakingPercent ?? 60)) / 100 : 1.2; const pays = Object.entries(s.payouts || {}).sort((a, b) => b[0] - a[0]);
   const up = Object.fromEntries(sh('systemctl', ['show', 'umbra-fleet-upgrade.service', '-p', 'Result,ExecMainExitTimestamp']).split('\n').map((l) => l.split(/=(.*)/s)));
   return { installed: true, now: Date.now(), conf: c, service: service(), answering: !!live, error, address: s.address, height: n.height, tipTime: n.tipTime, peers: live ? n.peers : 0, chainId: n.chainId, genesisOk: !live || live.genesisHash === c.GENESIS_HASH, validators: n.validators, totalStaked: n.totalStaked, pool: n.service, minStake: n.params?.minStake, unbondingBlocks: n.params?.unbondingBlocks, chain: s.chain || null, blocks: s.proposed || 0, rewardPerBlock: reward,
-    total: s.total, days: Object.fromEntries(Object.entries(s.days || {}).sort().slice(-30)), earned: s.earned || 0, lastPayout: pays[0] ? { period: +pays[0][0], umb: pays[0][1][0], customers: pays[0][1][1], at: pays[0][1][2] } : null, vpnClients: s.vpnClients || 0, site: s.site || null, webhostMin: s.webhostMin, updateNeeded: !!s.updateNeeded, store: s.store, memory: s.memory, collected: s.seen || null, firstSeen: s.firstSeen, upgradeFailed: c.AUTO === 'yes' && !!up.ExecMainExitTimestamp && up.Result !== 'success', upgradeError: s.upgradeError || '', stakeWait: stakeWait(c, live) };
+    total: s.total, days: Object.fromEntries(Object.entries(s.days || {}).sort().slice(-30)), earned: s.earned || 0, lastPayout: pays[0] ? { period: +pays[0][0], umb: pays[0][1][0], customers: pays[0][1][1], at: pays[0][1][2] } : null, vpnClients: s.vpnClients || 0, tunnelClients: s.tunnelClients ?? null, site: s.site || null, webhostMin: s.webhostMin, updateNeeded: !!s.updateNeeded, store: s.store, memory: s.memory, collected: s.seen || null, firstSeen: s.firstSeen, upgradeFailed: c.AUTO === 'yes' && !!up.ExecMainExitTimestamp && up.Result !== 'success', upgradeError: s.upgradeError || '', stakeWait: stakeWait(c, live) };
 }
 // Addresses that signed any of the last few blocks. One block alone can miss slower signers.
 async function signers(height, blocks) { const out = new Set(); for (let h = height; h > Math.max(0, height - blocks); h--) try { for (const a of (await api(`/api/block/${h}`)).signers) out.add(a); } catch { /* pruned */ } return out; }
