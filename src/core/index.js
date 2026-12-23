@@ -15,12 +15,13 @@ const installAskpass = require('./askpass');
 const status = require('./status');
 const F = require('./files');
 const U = require('./umbra');
+const W = require('./workbond');
 const backup = require('./backup');
 const keystore = require('./keystore'); const { advise } = require('./advice');
 
 const DEFAULTS = {
   hosts: [], groups: {}, options: { ConnectTimeout: '10', ServerAliveInterval: '15', ServerAliveCountMax: '3', StrictHostKeyChecking: 'accept-new' },
-  jobs: [], sets: [], schedules: [], tunnels: [], runbooks: [], umbra: { common: {}, nodes: {} },
+  jobs: [], sets: [], schedules: [], tunnels: [], runbooks: [], umbra: { common: {}, nodes: {} }, workbond: { common: {}, nodes: {} },
   settings: { sshPath: '', rsyncPath: '', configFile: '', confirmOver: 20, historyKeep: 200, keepOutput: true, maxOutputKB: 1024, theme: 'dark', look: 0, closeToTray: false, notify: true },
 };
 const COLLECTIONS = ['hosts', 'jobs', 'sets', 'schedules', 'tunnels', 'runbooks'];
@@ -45,6 +46,7 @@ class Core extends EventEmitter {
     this.secrets = this.read('secrets.json', {});
     this.historyIndex = this.read('history.json', []);
     this.umbra = this.read('umbra-status.json', {}); this.umbraAt = 0;
+    this.workbond = this.read('workbond-status.json', {}); this.workbondAt = 0; this.db.workbond ||= { common: {}, nodes: {} }; this.db.workbond.common ||= {}; this.db.workbond.nodes ||= {};
     this.lastTick = Math.floor(Date.now() / 60000);
     this.timer = setInterval(() => this.tick(), 5000); this.timer.unref?.();
   }
@@ -144,7 +146,7 @@ class Core extends EventEmitter {
       for (const t of this.db.tunnels) if (ids.includes(t.hostId)) throw new Error(`The tunnel "${t.name}" uses a server you are deleting. Delete the tunnel first.`);
       for (const id of ids) for (const k of ['password', 'passphrase', 'sudo']) { delete this.secrets[`${id}:${k}`]; delete this.memorySecrets[`${id}:${k}`]; }
       this.write('secrets.json', this.secrets);
-      for (const id of ids) { delete this.db.umbra.nodes[id]; delete this.umbra[id]; }
+      for (const id of ids) { delete this.db.umbra.nodes[id]; delete this.umbra[id]; delete this.db.workbond?.nodes[id]; delete this.workbond[id]; }
       for (const s of [...this.db.sets, ...this.db.jobs, ...this.db.runbooks]) if (s.hostIds) s.hostIds = s.hostIds.filter((x) => !ids.includes(x));
     }
     if (collection === 'jobs') for (const r of this.db.runbooks) if (r.steps.some((s) => ids.includes(s.jobId))) throw new Error(`The runbook "${r.name}" uses this job. Remove that step first.`);
@@ -228,7 +230,7 @@ class Core extends EventEmitter {
   }
   preview(job) {
     const hosts = this.resolveHosts(job); const unknown = new Set();
-    const lines = job.type === 'umbra' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `umbra-fleet ${U.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'files' ? this.previewFiles(job, hosts) : hosts.map((h, i) => { try { const s = A.build(this.db, h, job, this.ctx(), i); return { name: h.name, line: A.printable(s) }; } catch (e) { return { name: h.name, error: e.message }; } });
+    const lines = job.type === 'workbond' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `workbond-fleet ${W.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'umbra' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `umbra-fleet ${U.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'files' ? this.previewFiles(job, hosts) : hosts.map((h, i) => { try { const s = A.build(this.db, h, job, this.ctx(), i); return { name: h.name, line: A.printable(s) }; } catch (e) { return { name: h.name, error: e.message }; } });
     const isFiles = job.type === 'files'; const command = isFiles ? job.files?.after : job.command; const text = (isFiles ? [command, job.files?.dest, ...(job.files?.items || []).map((x) => x.dest)] : [job.command, job.cwd, job.transfer?.remote]).join('\n');
     const known = new Set(['name', 'host', 'user', 'port', 'group', 'index', 'date', 'time', ...this.db.hosts.flatMap((h) => Object.keys({ ...this.db.groups[h.group]?.vars, ...h.vars }))]);
     for (const m of text.matchAll(/\{\{\s*([A-Za-z_]\w*)\s*(?:\|\s*q)?\s*\}\}/g)) if (!known.has(m[1])) unknown.add(m[1]);
@@ -269,9 +271,9 @@ class Core extends EventEmitter {
     const getSecret = (i, k) => this.getSecret(i, k) || (k === 'sudo' ? (!(job.sudo?.useLogin && this.getSecret(i, 'password')) && creds.sudo) || '' : k === 'password' && hostById.get(i)?.auth === 'password' ? creds.password || '' : '');
     const up = job.type === 'files' ? { found: F.scan(job.files.items, job.files.exclude), hash: F.hasher(), stamp: new Date().toISOString().replace(/\D/g, '').slice(0, 14) } : null;
     const id = randomUUID();
-    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (job.type === 'umbra') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: U.command(job, h), rendered: true, stdin: creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; }
+    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (job.type === 'workbond') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: W.command(job, h), rendered: true, stdin: W.stdin(job) ?? creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; } if (job.type === 'umbra') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: U.command(job, h), rendered: true, stdin: creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; }
       if (up) return this.uploadSpec(h, i, job, up, { ...this.ctx(), getSecret }, hooks); const s = A.build(this.db, h, job, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(s); await this.adjustRsync(s); return s; } });
-    run.title = meta.title || { check: 'Connection check', live: 'Live session', upload: 'Upload', download: 'Download', umbra: U.ACTIONS[job.action] || 'Umbra', files: up && `${job.files.dryRun ? 'Compare' : 'Upload'} ${up.found.files.length} file${up.found.files.length === 1 ? '' : 's'}` }[job.type] || String(job.command).trim().split('\n')[0].slice(0, 80);
+    run.title = meta.title || { check: 'Connection check', live: 'Live session', upload: 'Upload', download: 'Download', umbra: U.ACTIONS[job.action] || 'Umbra', workbond: W.ACTIONS[job.action] || 'Workbond', files: up && `${job.files.dryRun ? 'Compare' : 'Upload'} ${up.found.files.length} file${up.found.files.length === 1 ? '' : 's'}` }[job.type] || String(job.command).trim().split('\n')[0].slice(0, 80);
     run.source = meta.source || 'manual'; run.silent = !!meta.silent;
     this.runs.set(id, run);
     // Combine output into small batches so a noisy run doesn't flood the window.
@@ -377,6 +379,54 @@ class Core extends EventEmitter {
     return { needs: { password: [...out.password], sudo: [...out.sudo] }, risks: [...out.risks], count: rb.hostIds.length };
   }
 
+  // ---- Workbond nodes (the same shape as the Umbra ones below, with far fewer moving parts)
+  workbondState() {
+    const all = Object.values(this.workbond); const d = this.db.workbond;
+    return { common: { ...W.COMMON, ...d.common }, nodes: d.nodes, latest: this.workbondLatestSeen || null, at: this.workbondAt * 60000, status: Object.fromEntries(this.db.hosts.filter((h) => this.workbond[h.id]).map((h) => { const s = this.workbond[h.id]; return [h.id, { ...s, problems: W.problems(s, all, { backedUp: d.nodes[h.id]?.backedUp, latest: this.workbondLatestSeen?.version }) }]; })) };
+  }
+  tellWorkbond() { this.emit('event', 'workbond', this.workbondState()); }
+  async workbondRefresh(ids) {
+    const hostIds = this.db.hosts.filter((h) => (ids ? ids.includes(h.id) : (this.workbond[h.id]?.installed || this.db.workbond.nodes[h.id]) && !this.refusedNow(h.id))).map((h) => h.id); if (!ids) this.workbondAt = Math.floor(Date.now() / 60000); if (!hostIds.length) return this.workbondState();
+    const urgent = () => new Set(Object.entries(this.workbondState().status).flatMap(([id, s]) => s.problems.filter((p) => p[0] === 2).map((p) => `${id}|${p[1].replace(/\d[\d,.]*/g, '#')}`))); const before = urgent();
+    for (const r of await this.quietRun({ type: 'workbond', action: 'status', hostIds })) {
+      const s = r.state === 'ok' ? W.parseStatus(r.out) : null;
+      if (s) this.workbond[r.id] = { ...s, at: Date.now() }; else if (this.workbond[r.id]?.installed) this.workbond[r.id] = { ...this.workbond[r.id], unreachable: r.message || 'It gave no answer' }; else this.workbond[r.id] = { installed: false, failed: r.message || 'It gave no answer', at: Date.now() };
+    }
+    this.write('workbond-status.json', this.workbond); this.tellWorkbond();
+    const fresh = [...urgent()].filter((p) => !before.has(p)); if (fresh.length && this.db.settings.notify) { const [id, text] = fresh[0].split('|'); this.platform.notify?.(`Workbond: ${this.db.hosts.find((h) => h.id === id)?.name}`, text + (fresh.length > 1 ? `, and ${fresh.length - 1} more` : '')); }
+    return this.workbondState();
+  }
+  workbondSave(common, nodes) {
+    const d = this.db.workbond; d.common = { ...d.common, ...common }; const used = new Set(Object.values(d.nodes).map((n) => n.slot));
+    for (const [id, n] of Object.entries(nodes || {})) { if (!this.db.hosts.some((h) => h.id === id)) continue; const old = d.nodes[id] || {}; let slot = old.slot; if (slot === undefined) { slot = 0; while (used.has(slot)) slot++; used.add(slot); } d.nodes[id] = { ...old, ...n, slot }; }
+    this.saveDb(); this.tellWorkbond();
+  }
+  // Checks everything typed on the Workbond page before a deploy starts.
+  workbondCheckDeploy(hostIds) { const c = { ...W.COMMON, ...this.db.workbond.common }; W.network(c.network); W.chains(c.chains); for (const id of hostIds) { const h = this.db.hosts.find((x) => x.id === id); if (h) W.argv({ action: 'deploy', common: c, nodes: this.db.workbond.nodes }, h); } const first = hostIds.filter((id) => !this.workbond[id]?.installed); if (first.length && !String(c.network).trim()) throw new Error('Paste the network\'s network.json first. A server needs it for its first deploy.'); return true; }
+  // Every change to Workbond nodes goes through here, one live node at a time.
+  async workbondRun(action, hostIds, opt = {}, meta = {}) {
+    if (!W.ACTIONS[action]) throw new Error('Unknown action');
+    if (action !== 'logs') for (const run of this.runs.values()) { if (run.endedAt || run.job?.type !== 'workbond' || ['logs', 'status'].includes(run.job.action)) continue; const busy = hostIds.filter((id) => { const r = run.results.get(id); return r && !r.endedAt && !['cancelled', 'skipped'].includes(r.state); }); if (busy.length) throw new Error(`${busy.map((id) => this.db.hosts.find((h) => h.id === id)?.name).slice(0, 3).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still busy with ${W.ACTIONS[run.job.action].toLowerCase()}. Wait for it to finish, or cancel it in its results, then try again.`); }
+    const job = { type: 'workbond', action, hostIds, sudo: { on: true, unlessRoot: true, useLogin: true }, timeout: action === 'deploy' || action === 'upgrade' ? 3600 : 900, okCodes: '0', force: !!opt.force };
+    if (action === 'deploy') { this.workbondCheckDeploy(hostIds); job.common = { ...W.COMMON, ...this.db.workbond.common }; job.nodes = Object.fromEntries(hostIds.map((id) => [id, this.db.workbond.nodes[id]])); job.fresh = !!opt.fresh; }
+    const live = hostIds.some((id) => this.workbond[id]?.installed);
+    job.strategy = action === 'logs' ? { concurrency: 10 } : live ? { concurrency: 1, ...(['upgrade', 'restart'].includes(action) ? { stopAfter: 1 } : {}) } : { concurrency: 5 };
+    return this.startRun(job, { title: meta.title, creds: meta.creds, onDone: async () => { try { if (action !== 'logs') await this.workbondRefresh(hostIds); } catch (e) { this.emit('event', 'error', e.message); } } });
+  }
+  async workbondLatest() {
+    const repo = { ...W.COMMON, ...this.db.workbond.common }.repo; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Write the repository as owner/name');
+    const get = (u) => (this.platform.fetch || fetch)(u, { headers: { 'user-agent': 'umbra-fleet' }, signal: AbortSignal.timeout(15000) }); const r = await get(`https://api.github.com/repos/${repo}/releases/latest`);
+    if (r.status === 200) { const j = await r.json(); this.workbondLatestSeen = { version: String(j.tag_name || '').replace(/^v/, ''), from: 'release' }; }
+    else { const v = await get(`https://raw.githubusercontent.com/${repo}/main/VERSION`); if (v.status !== 200) throw new Error(`${repo} could not be read on GitHub. Is it public, and does it have a VERSION file?`); this.workbondLatestSeen = { version: (await v.text()).trim(), from: 'main' }; }
+    this.tellWorkbond(); return this.workbondLatestSeen;
+  }
+  // The node's keys (identity, swap seed, Ethereum account), sealed with the same passphrase scheme as Umbra's.
+  async workbondBackup(ids, pass, creds) {
+    if (String(pass || '').length < 8) throw new Error('Use at least 8 characters'); const res = await this.quietRun({ type: 'workbond', action: 'keys-export', hostIds: ids, sudo: { on: true, unlessRoot: true, useLogin: true } }, { creds }); const keys = []; const bad = [];
+    for (const r of res) { const l = r.out.split('\n').find((x) => x.startsWith('FLEETKEYS ')); let k = null; try { k = l && JSON.parse(l.slice(10)); } catch { /* not ours */ } if (r.state === 'ok' && k?.files) keys.push({ hostId: r.id, host: r.name, address: k.address, files: k.files }); else bad.push(`${r.name}: ${(r.err || '').trim().split('\n').at(-1)?.replace(/^error: /, '') || r.message || 'no keys were returned'}`); }
+    if (!keys.length) throw new Error(bad[0] || 'No keys were found'); const file = await this.platform.saveFile(`workbond-keys-${new Date().toISOString().slice(0, 10)}.workbondkeys`, await backup.seal({ workbondKeys: keys }, pass)); if (!file) return null;
+    for (const k of keys) (this.db.workbond.nodes[k.hostId] ||= {}).backedUp = k.address; this.saveDb(); this.tellWorkbond(); return { file, saved: keys.length, bad };
+  }
   // ---- Umbra nodes
   umbraState() {
     const all = Object.values(this.umbra);
@@ -502,6 +552,7 @@ class Core extends EventEmitter {
     }
     this.emit('event', 'data', this.getState());
     if (this.db.umbra.common.watch !== false && minute - this.umbraAt >= 5) this.umbraRefresh().catch(() => {});
+    if (this.db.workbond?.common.watch !== false && minute - this.workbondAt >= 5 && Object.keys(this.db.workbond?.nodes || {}).length) this.workbondRefresh().catch(() => {});
   }
   runSchedule(s) {
     if ([...this.runs.values()].some((r) => r.source === s.id)) { this.emit('event', 'error', `Schedule "${s.name}" was skipped because its last run is still going`); return; }
@@ -627,5 +678,5 @@ class Core extends EventEmitter {
   shutdown() { clearInterval(this.timer); for (const id of this.tunnels.keys()) this.stopTunnel(id); for (const r of this.runs.values()) r.cancel(); }
 }
 // The only methods the window may call.
-const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraKeyUsers', 'umbraCheckDeploy', 'umbraStopKeyUsers', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
+const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'workbondState', 'workbondRefresh', 'workbondRun', 'workbondSave', 'workbondCheckDeploy', 'workbondLatest', 'workbondBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraKeyUsers', 'umbraCheckDeploy', 'umbraStopKeyUsers', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
 module.exports = { Core, API, RISKY };
