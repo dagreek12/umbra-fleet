@@ -401,7 +401,7 @@ website() { # Umbra's own Apache2 script, then a check that the domain really le
 }
 endpoint() { if [ -n "$DOMAIN" ]; then echo "wss://$DOMAIN/$(cat "$ETC/apache-$DOMAIN.secret")"; else echo "$(curl -fsS4 --max-time 15 https://api.ipify.org || hostname -I | awk '{print $1}'):$PORT"; fi; }
 units() {
-  local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API_PORT --api-host $([ "$API_ON" = yes ] && [ "$API_LOCAL" = no ] && echo 0.0.0.0 || echo 127.0.0.1) --metrics-port $METRICS --cover $COVER"
+  local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API_PORT$([ "$API_ON" = yes ] || echo " --no-open-peers") --api-host $([ "$API_ON" = yes ] && [ "$API_LOCAL" = no ] && echo 0.0.0.0 || echo 127.0.0.1) --metrics-port $METRICS --cover $COVER"
   if [ -n "$SEEDS" ]; then flags="$flags --seeds $SEEDS"; fi
   if [ -n "$REGION" ]; then flags="$flags --region $REGION"; fi
   if [ "$WEBHOST" = yes ]; then flags="$flags --vpn-server $VPNPORT $WSFLAGS"; fi
@@ -578,7 +578,7 @@ upgrade() {
   before=$(agent height || echo 0); prev=$(readlink -f "$CUR"); pver=$VERSION; pcom=$COMMIT
   # From here on a lost connection must not leave things half done.
   trap '' HUP PIPE
-  say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; systemctl restart "$UNIT" || true
+  say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; units; systemctl restart "$UNIT" || true
   if agent health 180 "$before"; then BAD=''; save; tidy; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect || true; say "Done: Umbra $N_VER is running"; return 0; fi
   say "Umbra $N_VER is not healthy here. Going back to $pver"; journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
   point_at "$prev"; if [ "$CHANNEL" = main ]; then BAD=$N_COMMIT; else BAD=$N_VER; fi; VERSION=$pver COMMIT=$pcom; save; systemctl restart "$UNIT"
