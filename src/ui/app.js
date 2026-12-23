@@ -1,8 +1,8 @@
 'use strict';
-const S = { page: 'nodes', umbra: null, umbraRun: null, sel: new Set(), find: '', job: newJob(), jobName: '', views: new Map(), view: null, scope: '*', past: null, status: {}, busy: false, starting: null };
-const PAGES = [['nodes', 'Nodes', nodesPage], ['staking', 'Staking', stakingPage], ['webhosts', 'Webhosts', webhostsPage], ['deploy', 'Deploy', deployPage], ['run', 'Run', runPage], ['servers', 'Servers', serversPage], ['status', 'Server health', statusPage], ['jobs', 'Saved jobs', jobsPage], ['runbooks', 'Runbooks', runbooksPage], ['schedules', 'Schedules', schedulesPage], ['history', 'History', historyPage], ['tunnels', 'Tunnels', tunnelsPage], ['keys', 'Keys', keysPage], ['options', 'SSH options', optionsPage], ['settings', 'Settings', settingsPage]];
+const S = { page: 'nodes', umbra: null, workbond: null, umbraRun: null, sel: new Set(), find: '', job: newJob(), jobName: '', views: new Map(), view: null, scope: '*', past: null, status: {}, busy: false, starting: null };
+const PAGES = [['nodes', 'Nodes', nodesPage], ['staking', 'Staking', stakingPage], ['webhosts', 'Webhosts', webhostsPage], ['deploy', 'Deploy', deployPage], ['workbond', 'Workbond', workbondPage], ['run', 'Run', runPage], ['servers', 'Servers', serversPage], ['status', 'Server health', statusPage], ['jobs', 'Saved jobs', jobsPage], ['runbooks', 'Runbooks', runbooksPage], ['schedules', 'Schedules', schedulesPage], ['history', 'History', historyPage], ['tunnels', 'Tunnels', tunnelsPage], ['keys', 'Keys', keysPage], ['options', 'SSH options', optionsPage], ['settings', 'Settings', settingsPage]];
 // Tabs for what you watch daily, menus for the rest.
-const MENUS = [['Servers', [['servers', 'Addresses, sign-ins and groups'], ['status', 'Load, memory, disks and updates'], ['keys', 'SSH keys, agent and host keys'], ['tunnels', 'Reach private ports']]], ['Commands', [['run', 'Commands, uploads and live sessions'], ['jobs', 'Kept to run again'], ['runbooks', 'Several jobs in order'], ['schedules', 'Run jobs at set times'], ['history', 'Every run and its output']]], ['Settings', [['options', 'Every OpenSSH setting'], ['settings', 'Appearance, safety and backup']]]];
+const MENUS = [['Servers', [['servers', 'Addresses, sign-ins and groups'], ['status', 'Load, memory, disks and updates'], ['keys', 'SSH keys, agent and host keys'], ['tunnels', 'Reach private ports']]], ['Commands', [['run', 'Commands, uploads and live sessions'], ['jobs', 'Kept to run again'], ['runbooks', 'Several jobs in order'], ['schedules', 'Run jobs at set times'], ['history', 'Every run and its output']]], ['Workbond', [['workbond', 'Deploy and look after Workbond exchange nodes']]], ['Settings', [['options', 'Every OpenSSH setting'], ['settings', 'Appearance, safety and backup']]]];
 const MAIN = ['nodes', 'staking', 'webhosts', 'deploy']; const labelOf = (id) => PAGES.find((p) => p[0] === id)[1]; let menuOpen = null;
 const badge = (id) => ({ nodes: badCount() > 0 && h('span', { cls: 'alert', title: 'Nodes that need attention now' }, badCount()), servers: S.db.hosts.length || null, history: S.db.running.length ? `${S.db.running.length} running` : null, tunnels: S.db.tunnels.filter((t) => t.live.state === 'up').length ? `${S.db.tunnels.filter((t) => t.live.state === 'up').length} open` : null }[id]);
 const visit = (id) => { menuOpen = null; S.past = null; go(id); };
@@ -26,7 +26,7 @@ window.fleet.on((name, d) => {
   if (name === 'data') {
     S.db = d; for (const id of S.sel) if (!d.hosts.some((x) => x.id === id)) S.sel.delete(id);
     // Redraw only when this page shows something that changed, so typing isn't interrupted.
-    const k = JSON.stringify({ run: [d.hosts, d.sets], servers: [d.hosts, d.has], jobs: d.jobs, schedules: [d.schedules, d.jobs, d.runbooks], runbooks: [d.runbooks, d.books, d.jobs], status: d.hosts, nodes: d.hosts, staking: d.hosts, webhosts: d.hosts, deploy: d.hosts, history: [d.history, d.running], tunnels: d.tunnels }[S.page] || 0); const changed = k !== keysOfData || S.drawn !== S.dataPage; keysOfData = k; S.dataPage = S.page;
+    const k = JSON.stringify({ run: [d.hosts, d.sets], servers: [d.hosts, d.has], jobs: d.jobs, schedules: [d.schedules, d.jobs, d.runbooks], runbooks: [d.runbooks, d.books, d.jobs], status: d.hosts, nodes: d.hosts, staking: d.hosts, webhosts: d.hosts, deploy: d.hosts, workbond: d.hosts, history: [d.history, d.running], tunnels: d.tunnels }[S.page] || 0); const changed = k !== keysOfData || S.drawn !== S.dataPage; keysOfData = k; S.dataPage = S.page;
     if (S.quiet) { S.quiet = false; drawNav(); } else if (changed && !['keys', 'options', 'settings'].includes(S.page) && !(S.page === 'history' && S.past)) render(); else drawNav();
   } else if (name === 'run:host') { S.views.get(d.runId)?.host(d); if (S.view?.runId === d.runId && S.page === 'run') S.panel.update(d.hostId, d.state); }
   else if (name === 'run:output') for (const o of d) S.views.get(o.runId)?.output(o);
@@ -34,6 +34,7 @@ window.fleet.on((name, d) => {
   else if (name === 'tunnel') { const t = S.db.tunnels.find((x) => x.id === d.id); if (t) { t.live = d; if (S.page === 'tunnels') render(); else drawNav(); } }
   else if (name === 'status') { S.status = d; if (S.page === 'status') drawStatus(); }
   else if (name === 'umbra') { S.umbra = d; drawNav(); if (UPAGES.includes(S.page)) drawUmbra?.(); }
+  else if (name === 'workbond') { S.workbond = d; drawNav(); if (S.page === 'workbond' && !wbTyping()) render(); }
   else if (name === 'runbook') { S.db.books[d.id] = d; if (S.page === 'runbooks') render(); }
   else if (name === 'error') fail(new Error(d));
 });
@@ -44,7 +45,7 @@ addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && S.page === 'run' && S.sel.size && !document.querySelector('dialog')) { e.preventDefault(); S.start().catch(fail); } });
 for (const n of ['dragover', 'drop']) addEventListener(n, (e) => { if (!e.target.closest?.('textarea')) e.preventDefault(); });
 (async () => {
-  [S.db, S.catalog, S.umbra] = await Promise.all([call('getState'), call('getCatalog'), call('umbraState')]);
+  [S.db, S.catalog, S.umbra, S.workbond] = await Promise.all([call('getState'), call('getCatalog'), call('umbraState'), call('workbondState')]);
   try { const d = JSON.parse(localStorage.getItem('draft')); S.job = fullJob(d.job); S.sel = new Set(d.sel.filter((i) => S.db.hosts.some((x) => x.id === i))); } catch {}
   if (!S.db.hosts.length) S.page = 'servers'; render(); S.db.notices.forEach((n) => toast(n, true));
 })().catch(fail);
