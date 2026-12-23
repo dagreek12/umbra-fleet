@@ -404,6 +404,8 @@ units() {
   local u flags hard='' m; u=$(run_user); flags="--data $DATA --genesis $ETC/genesis.json --port $PORT --passphrase-file $ETC/passphrase --api-port $API_PORT$([ "$API_ON" = yes ] || echo " --no-open-peers") --api-host $([ "$API_ON" = yes ] && [ "$API_LOCAL" = no ] && echo 0.0.0.0 || echo 127.0.0.1) --metrics-port $METRICS --cover $COVER"
   if [ -n "$SEEDS" ]; then flags="$flags --seeds $SEEDS"; fi
   if [ -n "$REGION" ]; then flags="$flags --region $REGION"; fi
+  # (website() sets WSFLAGS during a deploy; an upgrade rebuilds them from the entrance it saved)
+  if [ -z "${WSFLAGS+x}" ]; then WSFLAGS=''; if [ -n "$DOMAIN" ] && [ -s "$ETC/apache-$DOMAIN.secret" ]; then WSFLAGS="--ws-listen 127.0.0.1:$WSPORT --ws-path /$(cat "$ETC/apache-$DOMAIN.secret") --public-url wss://$DOMAIN/$(cat "$ETC/apache-$DOMAIN.secret")"; fi; fi
   if [ "$WEBHOST" = yes ]; then flags="$flags --vpn-server $VPNPORT $WSFLAGS"; fi
   if [ -n "$EXTRA" ]; then flags="$flags $EXTRA"; fi
   # A webhost needs root for WireGuard and NAT; a plain validator gets no privileges at all.
@@ -566,19 +568,31 @@ deploy() {
 address() { "$NODE" -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).address' "$DATA/founder.keystore.json"; }
 upgrade() {
   need_root; lock; load; [ -n "$VERSION" ] || die "Umbra isn't deployed on this server yet, or its last deploy didn't finish. Deploy it from the Deploy page."
-  local mode=${1:-} before prev pver pcom; newest
+  local mode=${1:-} run; newest
   if [ "$mode" = --check ]; then if due; then echo "Available: $T_WHAT (installed: $VERSION)"; else echo "Up to date: $VERSION"; fi; return 0; fi
   if ! due && [ "$mode" != --force ]; then
+    run=$(readlink -f "/proc/$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null || echo 0)/cwd" 2>/dev/null || true)
+    if systemctl is-active -q "$UNIT" && [ -d "$run" ] && [[ "$run" == "$BASE/releases/"* ]] && [ "$run" != "$(readlink -f "$CUR")" ]; then
+      say "The last switch to $VERSION didn't finish: the node still runs $(basename "$run")"
+      agent safe || die "restarting this validator now could stop the network. The upgrade will be tried again later."
+      N_DIR=$(readlink -f "$CUR") N_VER=$VERSION N_COMMIT=$COMMIT; local b; b=$(basename "$run"); if [[ "$b" =~ ^(.*)\.[0-9]+$ ]]; then b=${BASH_REMATCH[1]}; fi
+      switch_to "$run" "${b%%-*}" "${b#*-}"; return 0
+    fi
     if [ "$T_VER" = "$BAD" ]; then say "$T_VER failed on this server before, so it is skipped until there is a newer one. Use --force to try again."; else say "Umbra $VERSION is already the newest"; fi; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect >/dev/null 2>&1 || true; return 0
   fi
   node_runtime; swap; build
   # A node that was stopped on purpose stays stopped: the new version is used when it is started.
   if ! systemctl is-active -q "$UNIT"; then point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT BAD=''; save; tidy; say "Umbra $N_VER is installed. The node is stopped and stays stopped; it runs $N_VER when you start it."; return 0; fi
   agent safe || die "restarting this validator now could stop the network. The upgrade will be tried again later."
-  before=$(agent height || echo 0); prev=$(readlink -f "$CUR"); pver=$VERSION; pcom=$COMMIT
+  switch_to "$(readlink -f "$CUR")" "$VERSION" "$COMMIT"
+}
+# The running node goes over to N_DIR (N_VER, N_COMMIT); it goes back to $1 ($2, $3) if it isn't healthy.
+switch_to() {
+  local prev=$1 pver=$2 pcom=$3 before; before=$(agent height || echo 0)
+  units
   # From here on a lost connection must not leave things half done.
   trap '' HUP PIPE
-  say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; units; systemctl restart "$UNIT" || true
+  say "Switching from $pver to $N_VER"; point_at "$N_DIR"; VERSION=$N_VER COMMIT=$N_COMMIT; save; systemctl restart "$UNIT" || true
   if agent health 180 "$before"; then BAD=''; save; tidy; systemctl reset-failed umbra-fleet-upgrade.service 2>/dev/null || true; agent collect || true; say "Done: Umbra $N_VER is running"; return 0; fi
   say "Umbra $N_VER is not healthy here. Going back to $pver"; journalctl -u "$UNIT" -n 15 --no-pager -o cat >&2 || true
   point_at "$prev"; if [ "$CHANNEL" = main ]; then BAD=$N_COMMIT; else BAD=$N_VER; fi; VERSION=$pver COMMIT=$pcom; save; systemctl restart "$UNIT"
