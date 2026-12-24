@@ -1,0 +1,20 @@
+# Runs the tests on every pull request and on pushes to main. They need no packages.
+# One of them checks that the Workbond page is still the copy that was brought in from the
+# Workbond repository (workbond.lock.json), so a change made to it here is caught before it
+# is merged and not only when a release is built.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm test
