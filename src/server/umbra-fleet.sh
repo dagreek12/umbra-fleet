@@ -322,7 +322,9 @@ swap() {
 fresh_data() {
   local f; FRESH_OLD=$DATA.before-reinstall-$(date +%s)
   mv "$DATA" "$FRESH_OLD"; mkdir -p "$DATA"; chmod 700 "$DATA"
-  for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json node-key.json wallets; do
+  # consensus/: what this validator has signed (Umbra 1.7.1). Without it the validator could sign a second,
+  # different vote after the reinstall, which costs 5% of its stake.
+  for f in founder.keystore.json public.json wallet-meta.json notes.json service-receipts.log service-receipts.json node-key.json wallets consensus; do
     if [ -e "$FRESH_OLD/$f" ]; then cp -a "$FRESH_OLD/$f" "$DATA/"; fi
   done
   [ -f "$DATA/founder.keystore.json" ] || note "There was no wallet here; a new one is made"
