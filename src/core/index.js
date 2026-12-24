@@ -32,6 +32,8 @@ const RISKY = [
   [/\b(userdel|deluser|passwd)\b/, 'changes user accounts'], [/:\(\)\s*\{/, 'is a fork bomb'], [/\bchmod\s+(-R\s+)?0?777\b/, 'makes files writable by everyone'],
 ];
 const ID = /^[\w-]{1,64}$/;
+// The access token of a private Workbond repository, in the secret store (the dot keeps it apart from every server id).
+const WB_TOKEN = ['workbond.repo', 'token'];
 
 class Core extends EventEmitter {
   constructor(dir, platform = {}) {
@@ -72,7 +74,7 @@ class Core extends EventEmitter {
     if (this.memorySecrets[k]) return this.memorySecrets[k];
     if (!this.secrets[k]) return '';
     try { return this.platform.decrypt(this.secrets[k]); } catch {
-      if (!(this.told ||= new Set()).has(k)) { this.told.add(k); this.emit('event', 'error', `The saved ${kind === 'passphrase' ? 'key passphrase' : kind + ' password'.replace('password password', 'password')} for ${this.db.hosts.find((h) => h.id === id)?.name || 'a server'} could not be unlocked. Enter it again.`); }
+      if (!(this.told ||= new Set()).has(k)) { this.told.add(k); this.emit('event', 'error', id === WB_TOKEN[0] ? 'The saved access token for the Workbond repository could not be unlocked. Enter it again on the Workbond page.' : `The saved ${kind === 'passphrase' ? 'key passphrase' : kind + ' password'.replace('password password', 'password')} for ${this.db.hosts.find((h) => h.id === id)?.name || 'a server'} could not be unlocked. Enter it again.`); }
       return '';
     }
   }
@@ -229,7 +231,7 @@ class Core extends EventEmitter {
     return spec;
   }
   preview(job) {
-    const hosts = this.resolveHosts(job); const unknown = new Set();
+    const hosts = this.resolveHosts(job); const unknown = new Set(); if (job.type === 'workbond') job.hasToken = job.action === 'deploy' && this.workbondHasToken();
     const lines = job.type === 'workbond' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `workbond-fleet ${W.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'umbra' ? hosts.map((h) => { try { A.connect(this.db, h, this.ctx()); return { name: h.name, line: `umbra-fleet ${U.argv(job, h).map(A.q).join(' ')}` }; } catch (e) { return { name: h.name, error: e.message }; } }) : job.type === 'files' ? this.previewFiles(job, hosts) : hosts.map((h, i) => { try { const s = A.build(this.db, h, job, this.ctx(), i); return { name: h.name, line: A.printable(s) }; } catch (e) { return { name: h.name, error: e.message }; } });
     const isFiles = job.type === 'files'; const command = isFiles ? job.files?.after : job.command; const text = (isFiles ? [command, job.files?.dest, ...(job.files?.items || []).map((x) => x.dest)] : [job.command, job.cwd, job.transfer?.remote]).join('\n');
     const known = new Set(['name', 'host', 'user', 'port', 'group', 'index', 'date', 'time', ...this.db.hosts.flatMap((h) => Object.keys({ ...this.db.groups[h.group]?.vars, ...h.vars }))]);
@@ -260,7 +262,7 @@ class Core extends EventEmitter {
     if (extra.length) spec.env = A.askpassEnv(this.askpass, [...spec.conn.secrets, ...extra]);
   }
   startRun(job, meta = {}) {
-    job = structuredClone(job);
+    job = structuredClone(job); if (job.type === 'workbond') job.hasToken = job.action === 'deploy' && this.workbondHasToken();
     const hosts = this.resolveHosts(job);
     if (!hosts.length) throw new Error('Select at least one server');
     const errors = this.preview({ ...job }).lines.filter((l) => l.error);
@@ -271,7 +273,7 @@ class Core extends EventEmitter {
     const getSecret = (i, k) => this.getSecret(i, k) || (k === 'sudo' ? (!(job.sudo?.useLogin && this.getSecret(i, 'password')) && creds.sudo) || '' : k === 'password' && hostById.get(i)?.auth === 'password' ? creds.password || '' : '');
     const up = job.type === 'files' ? { found: F.scan(job.files.items, job.files.exclude), hash: F.hasher(), stamp: new Date().toISOString().replace(/\D/g, '').slice(0, 14) } : null;
     const id = randomUUID();
-    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (job.type === 'workbond') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: W.command(job, h), rendered: true, stdin: W.stdin(job) ?? creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; } if (job.type === 'umbra') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: U.command(job, h), rendered: true, stdin: creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; }
+    const run = new BatchRun({ id, job, hosts, maxOutput: Math.max(16, +this.db.settings.maxOutputKB || 1024) * 1024, buildSpec: async (h, i, hooks) => { if (job.type === 'workbond') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: W.command(job, h), rendered: true, stdin: W.stdin(job, job.hasToken ? this.getSecret(...WB_TOKEN) : '') ?? creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; } if (job.type === 'umbra') { const c = A.build(this.db, h, { type: 'command', interpreter: 'bash', command: U.command(job, h), rendered: true, stdin: creds.stdin, sudo: job.action === 'status' ? null : job.sudo, options: job.options }, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(c); return c; }
       if (up) return this.uploadSpec(h, i, job, up, { ...this.ctx(), getSecret }, hooks); const s = A.build(this.db, h, job, { ...this.ctx(), getSecret }, i); await this.resolvePasswordName(s); await this.adjustRsync(s); return s; } });
     run.title = meta.title || { check: 'Connection check', live: 'Live session', upload: 'Upload', download: 'Download', umbra: U.ACTIONS[job.action] || 'Umbra', workbond: W.ACTIONS[job.action] || 'Workbond', files: up && `${job.files.dryRun ? 'Compare' : 'Upload'} ${up.found.files.length} file${up.found.files.length === 1 ? '' : 's'}` }[job.type] || String(job.command).trim().split('\n')[0].slice(0, 80);
     run.source = meta.source || 'manual'; run.silent = !!meta.silent;
@@ -382,9 +384,17 @@ class Core extends EventEmitter {
   // ---- Workbond nodes (the same shape as the Umbra ones below, with far fewer moving parts)
   workbondState() {
     const all = Object.values(this.workbond); const d = this.db.workbond;
-    return { common: { ...W.COMMON, ...d.common }, nodes: d.nodes, latest: this.workbondLatestSeen || null, at: this.workbondAt * 60000, status: Object.fromEntries(this.db.hosts.filter((h) => this.workbond[h.id]).map((h) => { const s = this.workbond[h.id]; return [h.id, { ...s, problems: W.problems(s, all, { backedUp: d.nodes[h.id]?.backedUp, latest: this.workbondLatestSeen?.version }) }]; })) };
+    return { common: { ...W.COMMON, ...d.common }, nodes: d.nodes, hasToken: this.workbondHasToken(), modules: W.MODULES, latest: this.workbondLatestSeen || null, at: this.workbondAt * 60000, status: Object.fromEntries(this.db.hosts.filter((h) => this.workbond[h.id]).map((h) => { const s = this.workbond[h.id]; return [h.id, { ...s, problems: W.problems(s, all, { backedUp: d.nodes[h.id]?.backedUp, latest: this.workbondLatestSeen?.version }) }]; })) };
   }
   tellWorkbond() { this.emit('event', 'workbond', this.workbondState()); }
+  // The access token for a private Workbond repository. It is sealed like a password; the page only
+  // ever learns whether there is one, and it reaches a server on standard input, never in a command.
+  workbondHasToken() { const k = WB_TOKEN.join(':'); return !!(this.memorySecrets[k] || this.secrets[k]); }
+  workbondToken(value) {
+    const t = W.token(value); const k = WB_TOKEN.join(':'); delete this.memorySecrets[k]; delete this.secrets[k]; this.told?.delete(k); let stored = true;
+    if (t) { if (this.platform.canEncrypt?.()) this.secrets[k] = this.platform.encrypt(t); else { this.memorySecrets[k] = t; stored = false; } }
+    this.write('secrets.json', this.secrets); this.tellWorkbond(); return { stored };
+  }
   async workbondRefresh(ids) {
     const hostIds = this.db.hosts.filter((h) => (ids ? ids.includes(h.id) : (this.workbond[h.id]?.installed || this.db.workbond.nodes[h.id]) && !this.refusedNow(h.id))).map((h) => h.id); if (!ids) this.workbondAt = Math.floor(Date.now() / 60000); if (!hostIds.length) return this.workbondState();
     const urgent = () => new Set(Object.entries(this.workbondState().status).flatMap(([id, s]) => s.problems.filter((p) => p[0] === 2).map((p) => `${id}|${p[1].replace(/\d[\d,.]*/g, '#')}`))); const before = urgent();
@@ -406,18 +416,22 @@ class Core extends EventEmitter {
   // Every change to Workbond nodes goes through here, one live node at a time.
   async workbondRun(action, hostIds, opt = {}, meta = {}) {
     if (!W.ACTIONS[action]) throw new Error('Unknown action');
-    if (action !== 'logs') for (const run of this.runs.values()) { if (run.endedAt || run.job?.type !== 'workbond' || ['logs', 'status'].includes(run.job.action)) continue; const busy = hostIds.filter((id) => { const r = run.results.get(id); return r && !r.endedAt && !['cancelled', 'skipped'].includes(r.state); }); if (busy.length) throw new Error(`${busy.map((id) => this.db.hosts.find((h) => h.id === id)?.name).slice(0, 3).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still busy with ${W.ACTIONS[run.job.action].toLowerCase()}. Wait for it to finish, or cancel it in its results, then try again.`); }
+    const reads = ['logs', 'doctor'].includes(action);
+    if (!reads) for (const run of this.runs.values()) { if (run.endedAt || run.job?.type !== 'workbond' || ['logs', 'doctor', 'status'].includes(run.job.action)) continue; const busy = hostIds.filter((id) => { const r = run.results.get(id); return r && !r.endedAt && !['cancelled', 'skipped'].includes(r.state); }); if (busy.length) throw new Error(`${busy.map((id) => this.db.hosts.find((h) => h.id === id)?.name).slice(0, 3).join(', ')} ${busy.length === 1 ? 'is' : 'are'} still busy with ${W.ACTIONS[run.job.action].toLowerCase()}. Wait for it to finish, or cancel it in its results, then try again.`); }
     const job = { type: 'workbond', action, hostIds, sudo: { on: true, unlessRoot: true, useLogin: true }, timeout: action === 'deploy' || action === 'upgrade' ? 3600 : 900, okCodes: '0', force: !!opt.force };
     if (action === 'deploy') { this.workbondCheckDeploy(hostIds); job.common = { ...W.COMMON, ...this.db.workbond.common }; job.nodes = Object.fromEntries(hostIds.map((id) => [id, this.db.workbond.nodes[id]])); job.fresh = !!opt.fresh; }
     const live = hostIds.some((id) => this.workbond[id]?.installed);
-    job.strategy = action === 'logs' ? { concurrency: 10 } : live ? { concurrency: 1, ...(['upgrade', 'restart'].includes(action) ? { stopAfter: 1 } : {}) } : { concurrency: 5 };
-    return this.startRun(job, { title: meta.title, creds: meta.creds, onDone: async () => { try { if (action !== 'logs') await this.workbondRefresh(hostIds); } catch (e) { this.emit('event', 'error', e.message); } } });
+    job.strategy = reads ? { concurrency: 10 } : live ? { concurrency: 1, ...(['upgrade', 'restart'].includes(action) ? { stopAfter: 1 } : {}) } : { concurrency: 5 };
+    return this.startRun(job, { title: meta.title, creds: meta.creds, onDone: async () => { try { if (!reads) await this.workbondRefresh(hostIds); } catch (e) { this.emit('event', 'error', e.message); } } });
   }
   async workbondLatest() {
     const repo = { ...W.COMMON, ...this.db.workbond.common }.repo; if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Write the repository as owner/name');
-    const get = (u) => (this.platform.fetch || fetch)(u, { headers: { 'user-agent': 'umbra-fleet' }, signal: AbortSignal.timeout(15000) }); const r = await get(`https://api.github.com/repos/${repo}/releases/latest`);
+    // (the token goes to api.github.com only, and only for this repository)
+    const token = this.getSecret(...WB_TOKEN); const get = (u, accept) => (this.platform.fetch || fetch)(u, { headers: { 'user-agent': 'umbra-fleet', ...(token ? { authorization: `Bearer ${token}`, accept, 'x-github-api-version': '2022-11-28' } : {}) }, signal: AbortSignal.timeout(15000) });
+    const refused = (r) => { if (token && [401, 403].includes(r.status)) throw new Error(`GitHub refused the access token for ${repo}. Check that it has not expired and that it may read this repository (Contents: read-only).`); return r; };
+    const r = refused(await get(`https://api.github.com/repos/${repo}/releases/latest`, 'application/vnd.github+json'));
     if (r.status === 200) { const j = await r.json(); this.workbondLatestSeen = { version: String(j.tag_name || '').replace(/^v/, ''), from: 'release' }; }
-    else { const v = await get(`https://raw.githubusercontent.com/${repo}/main/VERSION`); if (v.status !== 200) throw new Error(`${repo} could not be read on GitHub. Is it public, and does it have a VERSION file?`); this.workbondLatestSeen = { version: (await v.text()).trim(), from: 'main' }; }
+    else { const v = refused(await get(token ? `https://api.github.com/repos/${repo}/contents/VERSION?ref=main` : `https://raw.githubusercontent.com/${repo}/main/VERSION`, 'application/vnd.github.raw')); if (v.status !== 200) throw new Error(token ? `${repo} could not be read on GitHub with this access token. Does the token cover this repository, and does it have a VERSION file?` : `${repo} could not be read on GitHub. Does it have a VERSION file? A private repository needs an access token (Workbond page).`); this.workbondLatestSeen = { version: (await v.text()).trim(), from: 'main' }; }
     this.tellWorkbond(); return this.workbondLatestSeen;
   }
   // The node's keys (identity, swap seed, Ethereum account), sealed with the same passphrase scheme as Umbra's.
@@ -678,5 +692,5 @@ class Core extends EventEmitter {
   shutdown() { clearInterval(this.timer); for (const id of this.tunnels.keys()) this.stopTunnel(id); for (const r of this.runs.values()) r.cancel(); }
 }
 // The only methods the window may call.
-const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'workbondState', 'workbondRefresh', 'workbondRun', 'workbondSave', 'workbondCheckDeploy', 'workbondLatest', 'workbondBackup', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraKeyUsers', 'umbraCheckDeploy', 'umbraStopKeyUsers', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
+const API = ['getState', 'inspectPaths', 'getCatalog', 'save', 'updateHosts', 'remove', 'setSecret', 'saveOptions', 'saveSettings', 'previewImport', 'importSshConfig', 'importHosts', 'exportHosts', 'pick', 'openText', 'preview', 'startRun', 'cancelRun', 'pauseRun', 'sendInput', 'closeInput', 'getRun', 'deleteHistory', 'exportRun', 'exportRunFolder', 'getStatus', 'refreshStatus', 'startRunbook', 'cancelRunbook', 'runbookNeeds', 'exportBackup', 'restoreBackup', 'workbondState', 'workbondRefresh', 'workbondRun', 'workbondSave', 'workbondCheckDeploy', 'workbondLatest', 'workbondBackup', 'workbondToken', 'umbraState', 'umbraRefresh', 'umbraRun', 'umbraSave', 'umbraLatest', 'umbraBackup', 'umbraOpenKeys', 'umbraKeyUsers', 'umbraCheckDeploy', 'umbraStopKeyUsers', 'umbraOpenWallet', 'umbraInstallKey', 'importFleetSsh', 'describeCron', 'startTunnel', 'stopTunnel', 'versions', 'algorithms', 'effectiveConfig', 'listKeys', 'generateKey', 'agentKeys', 'agentAdd', 'agentClear', 'keyJob', 'scanHostKeys', 'trustHostKeys', 'forgetHostKeys', 'openTerminal'];
 module.exports = { Core, API, RISKY };

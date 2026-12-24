@@ -1,7 +1,8 @@
 'use strict';
 // Workbond exchange nodes: settings, deploys and day-to-day care on one page.
 // The server side is src/server/workbond-fleet.sh; the engine side is core/workbond.js.
-const WB = { sel: new Set(), run: null, draft: null };
+// (Shared by both Fleet apps: this file comes from the Workbond repository, deploy/fleet-page.)
+const WB = { sel: new Set(), run: null, draft: null, token: '' };
 const wbTyping = () => { const a = document.activeElement; return !!a && S.page === 'workbond' && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) && a.type !== 'checkbox'; };
 async function workbondDo(action, ids, opt = {}, ask) {
   if (!ids.length) throw new Error('Tick at least one server');
@@ -21,7 +22,8 @@ function workbondPage() {
   const st = S.workbond; if (!st) return h('div', { cls: 'page' }, title('Workbond'), empty('Loading.'));
   const d = (WB.draft ||= { ...st.common }); const set = (k) => (e) => { d[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; };
   const ids = () => [...WB.sel].filter((id) => S.db.hosts.some((x) => x.id === id));
-  const saveCommon = async () => { await call('workbondSave', { repo: d.repo, channel: d.channel, seeds: d.seeds, network: d.network, chains: d.chains, extra: d.extra, auto: !!d.auto }, {}); WB.draft = null; toast('Saved'); };
+  // The access token is a secret: it is handed to the engine, which keeps it encrypted, and it never comes back to this page.
+  const saveCommon = async () => { await call('workbondSave', { repo: d.repo, channel: d.channel, seeds: d.seeds, network: d.network, chains: d.chains, extra: d.extra, auto: !!d.auto, walletRpcs: !!d.walletRpcs }, {}); if (WB.token) { await call('workbondToken', WB.token); WB.token = ''; } WB.draft = null; toast('Saved'); };
   const node = (id) => ({ mine: false, api: false, apiLocal: true, apiPort: '8787', bot: false, botPort: '7381', port: '7333', advertise: '', flags: '', ...st.nodes[id] });
   const put = (id, patch) => call('workbondSave', {}, { [id]: patch }).catch(fail);
   const small = (value, onchange, w = '5.5em', props = {}) => h('input', { cls: 'mono', value, style: `width:${w}`, onchange: (e) => onchange(e.target.value.trim()), ...props });
@@ -44,18 +46,21 @@ function workbondPage() {
   const sel = ids(); const act = (label, action, ask, cls = '') => btn(label, () => workbondDo(action, ids(), {}, ask), cls, { disabled: !sel.length });
   return h('div', { cls: 'page' },
     title('Workbond', btn('Refresh', async () => { await call('workbondRefresh', S.db.hosts.map((x) => x.id)); toast('Refreshed'); }, 'quiet'), btn('Look for a new version', async () => { const v = await call('workbondLatest'); toast(`Newest Workbond: ${v.version} (${v.from === 'release' ? 'latest release' : 'main'})`); }, 'quiet')),
-    h('p', { cls: 'soft' }, 'Workbond exchange nodes on the same servers as your Umbra nodes, or on others. Each one needs your own Bitcoin, Litecoin and Ethereum nodes to check with; without them it only relays and validates the ledger.', st.latest ? ` Newest version: ${st.latest.version}.` : ''),
+    h('p', { cls: 'soft' }, 'Workbond exchange nodes on the same servers as your Umbra nodes, or on others. Each one needs your own Bitcoin, Litecoin and Ethereum nodes to check with; without them it only relays and validates the ledger.', st.modules ? ' The Wallet RPCs column of the Deploy page installs them.' : '', ' Check lists what a node is still missing, and the address to fund each wallet at.', st.latest ? ` Newest version: ${st.latest.version}.` : ''),
     h('details', { open: !Object.values(st.status).some((s) => s.installed) }, h('summary', null, h('b', null, 'Settings for every server')),
-      h('div', { cls: 'grid' }, field('Repository', h('input', { cls: 'mono', value: d.repo, oninput: set('repo') }), 'owner/name on GitHub, with a VERSION file'), field('Follow', select(d.channel, [['auto', 'Latest release, or main until there is one'], ['release', 'Releases only'], ['main', 'Every change on main']], (v) => { d.channel = v; })), field('Seeds', h('input', { cls: 'mono', value: d.seeds, oninput: set('seeds'), placeholder: 'seed1.example.org:7333, seed2.example.org:7333' }), 'Nodes to dial at start')),
+      h('div', { cls: 'grid' }, field('Repository', h('input', { cls: 'mono', value: d.repo, oninput: set('repo') }), 'owner/name on GitHub, with a VERSION file'),
+        field('Access token', h('span', { cls: 'row' }, h('input', { type: 'password', cls: 'mono', autocomplete: 'off', spellcheck: 'false', placeholder: st.hasToken ? 'Saved. Type a new one to replace it' : 'Only for a private repository', oninput: (e) => { WB.token = e.target.value.trim(); } }), st.hasToken && btn('Forget', async () => { await call('workbondToken', ''); toast('The token was forgotten here. A server keeps its copy until you run “workbond-fleet deploy --no-token” on it'); }, 'quiet')), 'A GitHub token that may only read this repository (fine-grained, Contents: read-only). Each server keeps a copy that only root can read.'),
+        field('Follow', select(d.channel, [['auto', 'Latest release, or main until there is one'], ['release', 'Releases only'], ['main', 'Every change on main']], (v) => { d.channel = v; })), field('Seeds', h('input', { cls: 'mono', value: d.seeds, oninput: set('seeds'), placeholder: 'seed1.example.org:7333, seed2.example.org:7333' }), 'Nodes to dial at start')),
       h('div', { cls: 'grid wide' }, field('network.json', h('textarea', { cls: 'mono', rows: 7, spellcheck: 'false', oninput: set('network') }, d.network || ''), 'The network’s rules, exactly as its owner published them. Empty keeps what each server has.', true), field('chains.json', h('textarea', { cls: 'mono', rows: 7, spellcheck: 'false', oninput: set('chains') }, d.chains || ''), 'Your chain nodes: {"bitcoin": {"driver": "bitcoincore", "rpc_url": "http://127.0.0.1:8332", ...}}. It holds RPC passwords and is saved on this computer and on each server.', true)),
-      h('div', { cls: 'grid' }, field('Node flags for every server', h('input', { cls: 'mono', value: d.extra, oninput: set('extra'), placeholder: '--work-bits 6' })), check('Upgrade automatically (each server looks every six hours)', d.auto, (v) => { d.auto = v; })),
+      h('div', { cls: 'grid' }, field('Node flags for every server', h('input', { cls: 'mono', value: d.extra, oninput: set('extra'), placeholder: '--work-bits 6' })), check('Upgrade automatically (each server looks every six hours)', d.auto, (v) => { d.auto = v; }),
+        st.modules && check('Use the wallet RPCs on each server (Deploy page, Wallet RPCs column). What you write in chains.json wins for the same coin', d.walletRpcs, (v) => { d.walletRpcs = v; })),
       h('div', { cls: 'row' }, btn('Save settings', saveCommon, 'primary'))),
     S.db.hosts.length ? table(['', 'Server', 'Node', 'Mine', 'Website and explorer', 'Bot API', 'P2P port', 'Address for peers', 'Needs attention'], rows) : empty('Add a server first.', btn('Go to Servers', () => go('servers'), 'primary')),
     h('div', { cls: 'row' }, btn('Deploy', deploy, 'primary', { disabled: !sel.length }),
       act('Upgrade', 'upgrade', ['Upgrade Workbond?', ['The newest version is built and tested beside the running one, then switched in. If the node isn’t healthy within three minutes, the old version is put back.'], 'Upgrade', false]),
       act('Restart', 'restart'), act('Start', 'start'),
       act('Stop', 'stop', ['Stop these nodes?', ['Swaps in flight need the node to finish or refund them. Start it again before their timeouts.'], 'Stop']),
-      act('Log', 'logs', null, 'quiet'), btn('Back up keys', () => workbondBackup(ids()), 'quiet', { disabled: !sel.length }),
+      act('Check', 'doctor', null, 'quiet'), act('Log', 'logs', null, 'quiet'), btn('Back up keys', () => workbondBackup(ids()), 'quiet', { disabled: !sel.length }),
       act('Remove', 'remove', ['Remove Workbond from these servers?', ['The node, its builds and its service are removed. The data folder with its keys and ledger stays on the server.'], 'Remove'], 'quiet bad')),
     wbRunBox());
 }

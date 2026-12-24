@@ -1,7 +1,7 @@
 {
   "name": "umbra-fleet",
   "productName": "Umbra Fleet",
-  "version": "2.3.30",
+  "version": "2.3.31",
   "description": "Deploy, upgrade and watch Umbra nodes over SSH",
   "author": {
     "name": "dagreek12",
@@ -12,7 +12,8 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/core.test.js test/regress.test.js test/files.test.js test/umbra.test.js test/workbond.test.js",
+    "test": "node --test test/core.test.js test/regress.test.js test/files.test.js test/umbra.test.js test/workbond.test.js test/workbond-sync.test.js",
+    "sync-workbond": "node tools/sync-workbond.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --publish never"
   },

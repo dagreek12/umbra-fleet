@@ -1,0 +1,10 @@
+{
+  "from": "the Workbond repository, deploy/fleet-page",
+  "workbond": "0.6.0",
+  "files": {
+    "src/core/workbond.js": "eb647cfb87ca6dc089084d81b1d098358eb82fb99c55187724a986555aadf1ae",
+    "src/ui/workbond.js": "f38aeb336119c64151c7758e86cb2f2ff93bdb3544bdfea0a8dae56fe56075ba",
+    "test/workbond.test.js": "6499d8d38af16cafbbd92c95915abc06ddec7cd018bd5bca631ace68516d65b9",
+    "src/server/workbond-fleet.sh": "6fb0ac9abe4410c217a4e1e84de0e9cce227a221961ddb278eed738b92726a45"
+  }
+}

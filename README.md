@@ -59,12 +59,17 @@ The **Workbond** menu deploys and looks after nodes of the [Workbond](https://gi
 1. Under **Settings for every server**, set the repository, paste the network's `network.json`, and paste a `chains.json` with your chain nodes' RPC settings.
 2. For each server, tick **Mine**, **Website and explorer** and **Bot API** as you want them, and set its ports.
 3. Tick the servers and choose **Deploy**. Then **Back up keys**.
+4. Choose **Check**. It lists, for each chain, whether the node is synced, whether it prunes, the wallet's balance and the address to fund it at, and whether the network's time limits suit that chain.
+
+**A private repository** needs an access token: on GitHub, make a fine-grained token that can only read that one repository (Contents: read-only), and paste it into **Access token**. The app keeps it sealed with your other passwords, sends it to a server on the command's standard input, and never puts it in a command line or a saved job. Each server keeps a copy that only root can read, for its automatic upgrades.
 
 A deploy installs a Go toolchain of its own in `/opt/workbond-fleet` (checked against go.dev's checksum), downloads Workbond from GitHub, builds and tests it as `workbond-node`, a user without privileges, and starts it as the systemd service `workbond-node`. An upgrade that isn't healthy within three minutes is undone.
 
 `chains.json` holds RPC passwords. It is kept in Umbra Fleet's settings on your computer and, on each server, in `/etc/workbond/chains.json`, readable only by the node's user. It is sent on the command's standard input, never on its command line.
 
 The same thing without the app: `sudo workbond-fleet deploy --repo OWNER/Workbond --network-file network.json --chains-file chains.json --mine`. `workbond-fleet help` lists every flag.
+
+The Workbond page is shared with Workbond Fleet and lives in the Workbond repository (`deploy/fleet-page`). To change it, change it there, then run `npm run sync-workbond -- /path/to/Workbond` here. `workbond.lock.json` records what was brought in, and `npm test` fails if one of those files was edited in this app instead.
 
 ## Finding your way
 
