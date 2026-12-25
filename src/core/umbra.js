@@ -66,7 +66,7 @@ function problems(s, all = [], opt = {}) {
   const out = []; const now = Date.now(); if (!s || !s.installed) return s?.other ? [[1, 'A node runs here that Umbra Fleet didn’t install']] : out; const c = s.conf || {};
   if (s.unreachable) out.push([2, `Can't be reached: ${s.unreachable}`]);
   if (s.address && all.filter((x) => x.address === s.address && x.service?.active && !x.unreachable).length > 1) out.push([2, 'Another server runs the same validator key. Stop one now: signing twice costs 5% of the stake', 'stop-dup']);
-  if (!s.service?.active) out.push([2, `The node is not running${s.stopWhy ? `. It stopped with: ${s.stopWhy}` : ''}`, 'start']); else if (!s.answering) out.push([2, 'The node runs but doesn’t answer', 'restart']); else {
+  if (!s.service?.active) out.push([2, `The node is not running${s.stopWhy ? `. It stopped with: ${s.stopWhy}` : ''}`, 'start']); else if (!s.answering) out.push([2, `The node runs but doesn’t answer${s.quietWhy ? `. Its log says: ${s.quietWhy}` : ''}`, 'restart']); else {
     if (!s.genesisOk) out.push([2, 'It is on a different network', 'deploy']);
     if (!s.peers) out.push([2, 'Connected to no other node', 'restart']); else if (s.now - s.tipTime > 120000) out.push([2, 'No new block for over 2 minutes', 'stalled']);
     const top = Math.max(0, ...all.filter((x) => x.answering && x.chainId === s.chainId && !x.unreachable).map((x) => x.height - Math.max(0, ((x.now || now) - (s.now || now)) / 4000))); if (top - s.height > 30) out.push([1, `${Math.round(top - s.height)} blocks behind`]);

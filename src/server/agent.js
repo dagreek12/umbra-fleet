@@ -65,9 +65,15 @@ async function status() {
   const up = Object.fromEntries(sh('systemctl', ['show', 'umbra-fleet-upgrade.service', '-p', 'Result,ExecMainExitTimestamp']).split('\n').map((l) => l.split(/=(.*)/s)));
   const sv = service();
   // Why a node that isn't running stopped: the last error line in its own log (Umbra prints "error: ..." and exits).
-  let stopWhy = '';
-  if (!sv.active) { const log = sh('journalctl', ['-u', UNIT, '-n', '80', '--no-pager', '-o', 'cat']).split('\n').map((l) => l.trim()).filter(Boolean); stopWhy = (log.filter((l) => /^error: |Error: |^\w*Error\b/.test(l)).pop() || '').replace(/^error: /, '').slice(0, 300); }
-  return { installed: true, now: Date.now(), conf: c, service: sv, stopWhy, answering: !!live, error, address: s.address, height: n.height, tipTime: n.tipTime, peers: live ? n.peers : 0, chainId: n.chainId, genesisOk: !live || live.genesisHash === c.GENESIS_HASH, validators: n.validators, totalStaked: n.totalStaked, pool: n.service, minStake: n.params?.minStake, unbondingBlocks: n.params?.unbondingBlocks, chain: s.chain || null, blocks: s.proposed || 0, rewardPerBlock: reward,
+  // A node that runs but doesn't answer: its last error (such as "Public API: listen EADDRINUSE"), or else
+  // the last thing it logged (it may still be starting up or catching up).
+  let stopWhy = '', quietWhy = '';
+  if (!sv.active || !live) {
+    const log = sh('journalctl', ['-u', UNIT, '-n', '80', '--no-pager', '-o', 'cat']).split('\n').map((l) => l.trim()).filter(Boolean);
+    const err = (log.filter((l) => /^error: |Error: |^\w*Error\b|\berror\s{2,}/.test(l)).pop() || '').replace(/^error: /, '').replace(/^\S+ \S+\s+error\s+/, '').slice(0, 300);
+    if (!sv.active) stopWhy = err; else quietWhy = err || (log.pop() || '').replace(/^\S+ \S+\s+\w+\s+/, '').slice(0, 300);
+  }
+  return { installed: true, now: Date.now(), conf: c, service: sv, stopWhy, quietWhy, answering: !!live, error, address: s.address, height: n.height, tipTime: n.tipTime, peers: live ? n.peers : 0, chainId: n.chainId, genesisOk: !live || live.genesisHash === c.GENESIS_HASH, validators: n.validators, totalStaked: n.totalStaked, pool: n.service, minStake: n.params?.minStake, unbondingBlocks: n.params?.unbondingBlocks, chain: s.chain || null, blocks: s.proposed || 0, rewardPerBlock: reward,
     total: s.total, days: Object.fromEntries(Object.entries(s.days || {}).sort().slice(-30)), earned: s.earned || 0, lastPayout: pays[0] ? { period: +pays[0][0], umb: pays[0][1][0], customers: pays[0][1][1], at: pays[0][1][2] } : null, vpnClients: s.vpnClients || 0, tunnelClients: s.tunnelClients ?? null, site: s.site || null, webhostMin: s.webhostMin, updateNeeded: !!s.updateNeeded, store: s.store, memory: s.memory, collected: s.seen || null, firstSeen: s.firstSeen, upgradeFailed: c.AUTO === 'yes' && !!up.ExecMainExitTimestamp && up.Result !== 'success', upgradeError: s.upgradeError || '', stakeWait: stakeWait(c, live) };
 }
 // Addresses that signed any of the last few blocks. One block alone can miss slower signers.
