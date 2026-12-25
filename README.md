@@ -52,20 +52,6 @@ sudo umbra-fleet deploy --staking --stake 2000 --webhost --domain www.example.co
 
 `umbra-fleet help` lists every flag and command.
 
-## Workbond nodes
-
-The **Workbond** menu deploys and looks after nodes of the [Workbond](https://github.com/dagreek12/Workbond) exchange, on the same servers as your Umbra nodes or on others. It works the way the Umbra pages do: a server tool travels inside each command (`src/server/workbond-fleet.sh`), and the app reads one status line back.
-
-1. Under **Settings for every server**, set the repository, paste the network's `network.json`, and paste a `chains.json` with your chain nodes' RPC settings.
-2. For each server, tick **Mine**, **Website and explorer** and **Bot API** as you want them, and set its ports.
-3. Tick the servers and choose **Deploy**. Then **Back up keys**.
-
-A deploy installs a Go toolchain of its own in `/opt/workbond-fleet` (checked against go.dev's checksum), downloads Workbond from GitHub, builds and tests it as `workbond-node`, a user without privileges, and starts it as the systemd service `workbond-node`. An upgrade that isn't healthy within three minutes is undone.
-
-`chains.json` holds RPC passwords. It is kept in Umbra Fleet's settings on your computer and, on each server, in `/etc/workbond/chains.json`, readable only by the node's user. It is sent on the command's standard input, never on its command line.
-
-The same thing without the app: `sudo workbond-fleet deploy --repo OWNER/Workbond --network-file network.json --chains-file chains.json --mine`. `workbond-fleet help` lists every flag.
-
 ## Finding your way
 
 The main pages are tabs across the top, and everything else is in three menus. **Ctrl+K** jumps to any page or node, and can open a terminal or run a command on any server. **Alt+1** to **Alt+4** open the four main pages.
