@@ -99,6 +99,12 @@ Automatic upgrades run code from the repository as root on every node that has t
 - Payouts and traffic from before Umbra Fleet was installed are not counted, unless the node's log still has the payouts.
 - Alerts need the app open or in the tray.
 
+## Firewall
+
+**Servers**, then **Firewall** shows what each server has open to the internet, which of those ports a node needs, and whether its firewall (ufw) is on. **Lock down** closes everything except the ports you leave ticked. The app then signs in again; if it can't, the server puts its firewall back by itself within 3 minutes, so you can't lock yourself out. **Put back** returns to what was there before the last lock down.
+
+The same dialog can turn on fail2ban, which blocks an address for 15 minutes after 6 failed sign-ins. Your hosting provider may have a firewall of its own as well, which the app can't see.
+
 ## Development
 
 `src/server` runs on the nodes, `src/core` is the engine, `src/ui` the window. `npm test` runs the tests (macOS or Linux).

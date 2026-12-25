@@ -1,0 +1,7 @@
+{
+  "src/server/firewall.sh": "d396117b45ee7e471f33dd4e4347101fa9f82215cea046304d7238d82a1e31a7",
+  "src/core/firewall.js": "611d3dd772b21d6e929b2fe4e4fc2c1ddef1cb67900e14f7928637339d4d83ab",
+  "src/ui/firewall.js": "951e88123df6f89feaf2085bf5e07524e7495983d2f9bac986ed25ef78a918d2",
+  "test/firewall.test.js": "089ec46d2682dfeb3c9ae1d5e29d5119a2ac9459f5b1ce0c1a8a30cbf0e27757",
+  "test/firewall-live.sh": "1ebafb37d87a038008b4a597562594626579dba6b3d89c3e1b3ffb56a4189d60"
+}
